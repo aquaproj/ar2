@@ -114,28 +114,28 @@
       ]
     },
     {
-      "id": "github_release/github.com/jdx/hk/v2.14.0/hk-aarch64-apple-darwin.tar.gz",
-      "checksum": "82A6CEB4A69BCF9667502F5BDF487A7D1A3AA5078197E981CF0538086D90B778",
+      "id": "github_release/github.com/jdx/hk/v2.15.0/hk-aarch64-apple-darwin.tar.gz",
+      "checksum": "129615F1D6EAA9D181E0CD34F792B4993AA381523F7187096CC51D757D883E5E",
       "algorithm": "sha256"
     },
     {
-      "id": "github_release/github.com/jdx/hk/v2.14.0/hk-aarch64-pc-windows-msvc.zip",
-      "checksum": "E3769BFD7C702BC9A19880E54896A1570ACC039EC485B00B7CBF3EC50C550A05",
+      "id": "github_release/github.com/jdx/hk/v2.15.0/hk-aarch64-pc-windows-msvc.zip",
+      "checksum": "161DBFA7F53D8A3350739A2E0A497F4AA5006DCF2FC65E7FF13F73086DFE71FC",
       "algorithm": "sha256"
     },
     {
-      "id": "github_release/github.com/jdx/hk/v2.14.0/hk-aarch64-unknown-linux-gnu.tar.gz",
-      "checksum": "A5503BC4A6CEF77697AED92C966F7B444B3FDEA4B62B63D9FB0B2B1AF7F08C83",
+      "id": "github_release/github.com/jdx/hk/v2.15.0/hk-aarch64-unknown-linux-gnu.tar.gz",
+      "checksum": "5F438DBAEE53997AE8CAA388EFB01F1E45FF41325672D4B9F5A061DFB8D4ED7B",
       "algorithm": "sha256"
     },
     {
-      "id": "github_release/github.com/jdx/hk/v2.14.0/hk-x86_64-pc-windows-msvc.zip",
-      "checksum": "750E1CCACA97B4C33F9B709E4BEEA9DA5DE98C7BB3F175CBBE59C05B5A6E365B",
+      "id": "github_release/github.com/jdx/hk/v2.15.0/hk-x86_64-pc-windows-msvc.zip",
+      "checksum": "E0B0D9A7B95077800DCAD75C46BCF29358C0EA908C9EBE151ABAC7B9A0CF97E9",
       "algorithm": "sha256"
     },
     {
-      "id": "github_release/github.com/jdx/hk/v2.14.0/hk-x86_64-unknown-linux-gnu.tar.gz",
-      "checksum": "230E89EAA3BF78AEA23AC1584C8DE9DD49141487F6067083003D8BDB38FA6C34",
+      "id": "github_release/github.com/jdx/hk/v2.15.0/hk-x86_64-unknown-linux-gnu.tar.gz",
+      "checksum": "9FB1A9B2466442CCE5B3C57DB3550A4A248C0566F2BA7CA4A31AA39FB23E1F08",
       "algorithm": "sha256"
     },
     {
