@@ -68,3 +68,20 @@ func TestState_Progress_template(t *testing.T) {
 		t.Errorf("lap %d, waiting %d", p.Lap, p.Waiting)
 	}
 }
+
+// A package the configuration ignores keeps the count it had when it was left out, and
+// that count isn't the lap: the order's counts are never more than one apart, and the
+// lap is the lower of them.
+func TestState_Progress_ignored(t *testing.T) {
+	t.Parallel()
+	s := New()
+	s.Packages["a"] = &Package{Round: 475}
+	s.Packages["b"] = &Package{Round: 474}
+	s.Packages["c"] = &Package{Round: 474}
+	s.Packages["ignored-early"] = &Package{}
+	s.Packages["ignored-late"] = &Package{Round: 468}
+	p := s.Progress()
+	if p.Lap != 474 || p.Waiting != 2 {
+		t.Errorf("lap %d, waiting %d", p.Lap, p.Waiting)
+	}
+}

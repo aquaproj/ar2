@@ -33,8 +33,9 @@ const Tag = "latest"
 type State struct {
 	// SchemaVersion allows the format to change without breaking an older ar2 that
 	// reads the state.
-	SchemaVersion string    `json:"schema_version"`
-	UpdatedAt     time.Time `json:"updated_at"`
+	SchemaVersion string `json:"schema_version"`
+	// UpdatedAt is when the state was last written.
+	UpdatedAt time.Time `json:"updated_at"`
 	// Packages is keyed by package name.
 	Packages map[string]*Package `json:"packages"`
 	// Renamed maps a name the registry has stopped holding to the one it holds now.
@@ -93,14 +94,29 @@ func (s *State) Rename(from, to string) {
 // The counts in the order are never more than one apart, so this is a choice between this
 // lap and the next. In a registry that is caught up there is no difference at all: a run
 // reaches every package, so every count is the same.
+//
+// Only the order's counts are read. A package the registry's configuration ignores is
+// left out of the order before a run forms it, so its count stays where it was while the
+// rest goes on, and it stays in the state. Read as the fewest turns of everything, the
+// front was the count of the package ignored longest: 0 for one ignored since before its
+// first turn, which put every new package there, and the run then moved it to the back as
+// one that had been out of the order.
 func (s *State) Front() int {
-	front := math.MaxInt
+	most := math.MinInt
 	for _, pkg := range s.Packages {
-		front = min(front, pkg.Round)
+		if pkg != nil {
+			most = max(most, pkg.Round)
+		}
 	}
-	if front == math.MaxInt {
+	if most == math.MinInt {
 		// An empty state, which is what the first run works from.
 		return 0
+	}
+	front := most
+	for _, pkg := range s.Packages {
+		if pkg != nil && most-pkg.Round <= 1 {
+			front = min(front, pkg.Round)
+		}
 	}
 	return front
 }

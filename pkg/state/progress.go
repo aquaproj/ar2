@@ -1,7 +1,5 @@
 package state
 
-import "math"
-
 // Progress is how far the registry has got, as the state sees it.
 //
 // What the repository holds is the registry; this is what the order knows about getting
@@ -18,7 +16,9 @@ type Progress struct {
 	CaughtUp int
 	// Untouched is how many no run has reached yet.
 	Untouched int
-	// Lap is the fewest turns any package has had, which is the lap the order is on.
+	// Lap is the lap the order is on: the fewest turns a package in it has had, which is
+	// where Front says a new package joins. A package the configuration ignores is
+	// outside the order, and its count says nothing about the lap.
 	Lap int
 	// Waiting is how many are still on that lap, so a run reaches them before anything
 	// gets another turn.
@@ -54,20 +54,16 @@ func (p *Progress) count(pkg *Package) {
 	if pkg.LastDeepCheck.IsZero() {
 		p.Unwalked++
 	}
-	p.Lap = min(p.Lap, pkg.Round)
 }
 
 // Progress reports how far the registry has got.
 func (s *State) Progress() *Progress {
 	p := &Progress{
 		Renamed: len(s.Renamed),
-		Lap:     math.MaxInt,
+		Lap:     s.Front(),
 	}
 	for _, pkg := range s.Packages {
 		p.count(pkg)
-	}
-	if p.Lap == math.MaxInt {
-		p.Lap = 0
 	}
 	for _, pkg := range s.Packages {
 		if pkg != nil && !pkg.Template && pkg.Round == p.Lap {
