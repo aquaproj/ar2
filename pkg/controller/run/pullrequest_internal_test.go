@@ -13,6 +13,7 @@ import (
 	"github.com/aquaproj/ar2/pkg/g2"
 	"github.com/aquaproj/ar2/pkg/generate"
 	"github.com/aquaproj/ar2/pkg/github"
+	"github.com/aquaproj/ar2/pkg/state"
 	"github.com/google/go-cmp/cmp"
 	gogithub "github.com/google/go-github/v93/github"
 )
@@ -351,14 +352,19 @@ func TestWaiting(t *testing.T) {
 
 // A version whose pull request is open isn't generated again, and the package's other
 // versions are.
-func TestWithInFlight(t *testing.T) {
+func TestHoldings(t *testing.T) {
 	t.Parallel()
 	c := New(ghClient(t), nil, nil, &fakeRegistry{}, failingAutoMerger{}, nil, nil)
-	got := c.withInFlight("cli/cli", []string{"v2.2.0", "v2.1.0", "v2.0.0"},
-		map[string]struct{}{"v2.0.0": {}},
+	held := newHoldings(discardLogger(), &definition{}, &Candidate{Name: "cli/cli", Package: &state.Package{}},
+		map[string]struct{}{"v2.0.0": {}, "v1.9.0": {}}, c.g2.VersionHeadBranch,
 		map[string]struct{}{g2.VersionHeadBranchName(fakeID, "v2.1.0"): {}, "ar2_1790772767": {}})
-	if diff := cmp.Diff(map[string]struct{}{"v2.0.0": {}, "v2.1.0": {}}, got); diff != "" {
+	got := held.of([]string{"v2.2.0", "v2.1.0", "v2.0.0", "v1.9.0"})
+	if diff := cmp.Diff(map[string]struct{}{"v2.0.0": {}, "v2.1.0": {}, "v1.9.0": {}}, got); diff != "" {
 		t.Errorf("the versions not to generate (-want +got):\n%s", diff)
+	}
+	held.add("v2.2.0")
+	if !held.has("v2.2.0") {
+		t.Error("a version the turn opened a pull request for didn't count as held")
 	}
 }
 

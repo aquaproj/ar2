@@ -10,7 +10,7 @@ import (
 func TestState_Progress(t *testing.T) {
 	t.Parallel()
 	s := New()
-	s.Packages["a"] = &Package{Round: 4, CaughtUp: true, LastDeepCheck: time.Now()}
+	s.Packages["a"] = &Package{Round: 4, CaughtUp: true, HistoryHeld: true, LastDeepCheck: time.Now()}
 	s.Packages["b"] = &Package{Round: 3}
 	s.Packages["c"] = &Package{Round: 3, CaughtUp: true}
 	s.Renamed = map[string]string{"old": "a"}
@@ -19,7 +19,8 @@ func TestState_Progress(t *testing.T) {
 	if p.Packages != 3 {
 		t.Errorf("packages %d", p.Packages)
 	}
-	if p.CaughtUp != 2 {
+	// c holds the newest versions, but not its history.
+	if p.CaughtUp != 1 {
 		t.Errorf("caught up %d", p.CaughtUp)
 	}
 	if p.Lap != 3 {

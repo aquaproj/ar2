@@ -11,7 +11,10 @@ import "math"
 type Progress struct {
 	// Packages is how many packages are in the order.
 	Packages int
-	// CaughtUp is how many hold every version their last sweep saw upstream.
+	// CaughtUp is how many hold every version: the newest ones their last sweep saw
+	// upstream, and their whole history as their last walk read it. Holding the newest
+	// alone says nothing about the rest: supabase/cli held 5 of its 673 releases and was
+	// counted here.
 	CaughtUp int
 	// Untouched is how many no run has reached yet.
 	Untouched int
@@ -42,7 +45,7 @@ func (p *Progress) count(pkg *Package) {
 		return
 	}
 	p.Packages++
-	if pkg.CaughtUp {
+	if pkg.CaughtUp && pkg.HistoryHeld {
 		p.CaughtUp++
 	}
 	if pkg.Round == 0 {

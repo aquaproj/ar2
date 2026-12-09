@@ -17,7 +17,7 @@ func TestTodo_named(t *testing.T) {
 	newCandidate := func() *Candidate {
 		return &Candidate{Name: "anomalyco/opencode", Package: &state.Package{
 			RepoOwner: "anomalyco", RepoName: "opencode",
-			Versions: state.Fingerprint([]string{"v1.19.1"}), CaughtUp: true, LastDeepCheck: now,
+			Versions: state.Fingerprint([]string{"v1.19.1"}), CaughtUp: true, HistoryHeld: true, LastDeepCheck: now,
 		}}
 	}
 	c := New(ghClient(t), nil, nil, &fakeRegistry{}, failingAutoMerger{}, nil, nil)

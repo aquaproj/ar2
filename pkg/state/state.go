@@ -165,6 +165,20 @@ type Package struct {
 	// history is walked again from time to time to find what the sweep structurally
 	// cannot.
 	LastDeepCheck time.Time `json:"last_deep_check,omitzero"`
+	// HistoryHeld says the last walk of the history read it to its last page and found
+	// nothing missing.
+	//
+	// CaughtUp is about the newest versions a sweep sees, and a package can hold every
+	// one of them with most of its history missing: cli/cli held 32 of 213 releases and
+	// was caught up. A package whose history isn't held is walked on every turn until it
+	// is, rather than once a week, and a state written before this existed holds it for
+	// no package, so every package is walked once more.
+	HistoryHeld bool `json:"history_held,omitempty"`
+	// Definition fingerprints the definition the package was last worked on with. A
+	// definition that changes can make versions of its history versions of the package
+	// that weren't -- a version_filter loosened, a version_prefix fixed -- so a change
+	// is a reason to walk the history again.
+	Definition string `json:"definition,omitempty"`
 	// TransientFailures counts, by version, the runs in a row whose attempt at the version
 	// failed for a reason that should pass on another try: a server error, a rate limit, a
 	// connection that failed. Such a failure is retried rather than reported, which is right
