@@ -60,8 +60,8 @@ func generateErr(t *testing.T, base *aquaregistry.PackageInfo, assets ...string)
 func TestSameFailureReason(t *testing.T) {
 	t.Parallel()
 	release := &aquaregistry.PackageInfo{Type: "github_release", RepoOwner: "foo", RepoName: "foo"}
-	// A github_content package without a path resolves to nothing to install anywhere. The words are
-	// aqua's, which don't come with an exported error: this is what holds them.
+	// A github_content package without a path resolves to nothing to install anywhere: aqua's own
+	// error, told apart through the wrapping a turn meets it in.
 	nowhere := &aquaregistry.PackageInfo{Type: "github_content", RepoOwner: "foo", RepoName: "foo"}
 	tests := []struct {
 		name   string
@@ -70,6 +70,7 @@ func TestSameFailureReason(t *testing.T) {
 	}{
 		{"deb and rpm alone", generateErr(t, release, "foo.deb", "foo-1.0.0-1.x86_64.rpm"), "the release has no asset for any environment"},
 		{"nothing the definition resolves to", generateErr(t, nowhere), "the package supports no environment"},
+		{"only the words of aqua's error", fmt.Errorf("generate registry.json: %w", errors.New("the package supports no environment")), ""},
 		{"every asset refused", fmt.Errorf("generate registry.json: %w", errPublishedNothing), "the release publishes nothing for any environment"},
 		{"no assets yet", generateErr(t, release), ""},
 		{"a server error", &verify.StatusError{Code: 502}, ""},
