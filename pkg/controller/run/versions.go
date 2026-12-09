@@ -2,6 +2,7 @@ package run
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -21,35 +22,88 @@ import (
 // versionsPerPage is how many versions are looked at per page of releases or tags.
 const versionsPerPage = 100
 
-// namedPages is how many pages of releases or tags are read for a package a run was asked
-// for by name. Any other package is read one page deep.
-//
-// A package is named because somebody wants it looked at, often for versions older than
-// the newest hundred: loft-sh/vcluster publishes so many release candidates that its
-// hundredth release was v0.35.2, and v0.32.3 to v0.34.x, generated again after its
-// definition was fixed, were never reached. The run's limit still bounds what is generated.
-const namedPages = 10
+// splitPages is how many smaller pages a page of releases or tags is read as when GitHub
+// fails to serve it whole. openai/codex's releases answer 502 a hundred at a time and are
+// read twenty-five at a time; a hundred divides by it, so the smaller pages cover exactly
+// the range of the one that failed.
+const splitPages = 4
 
 // versionSourceTag means the package's versions are its git tags rather than its
 // releases. flutter is one: it tags every build and publishes the SDK elsewhere.
 const versionSourceTag = "github_tag"
 
-// versions lists the package's versions, newest first, dropping the ones
-// aqua-registry says aren't versions of it.
-//
-// Without the filter ar2 tries to generate what aqua would never resolve. flutter
-// tags 3.19.0-0.1.pre alongside 3.19.0, and its registry entry says a version is
-// three numbers and nothing else; generating the former fails on a download that
-// was never going to exist, and fails again on the next run, forever.
-//
-// pages is how many pages of releases or tags are read: one, or namedPages for a package
-// the run was asked for by name.
-func (c *Controller) versions(ctx context.Context, logger *slog.Logger, pkg *state.Package, base *aquaregistry.PackageInfo, def *definition, pages int) ([]string, error) {
-	tags, err := c.listVersions(ctx, pkg, base, def, pages)
+// history is what a walk of a package's history read.
+type history struct {
+	// versions are the versions of the package read, newest first as upstream lists them,
+	// up to where the walk stopped.
+	versions []string
+	// complete says the walk read to the last page and found nothing missing.
+	complete bool
+}
+
+// walker counts what a walk reads, page by page, and says when to stop.
+type walker struct {
+	logger *slog.Logger
+	rules  *aquaregistry.PackageInfo
+	// want is how many missing versions end the walk: as many as the turn may try. Older
+	// ones are the next turn's, and reading on would only cost requests.
+	want int
+	held func(string) bool
+
+	versions []string
+	missing  int
+}
+
+// add counts a page of tags, and says whether the walk has read enough.
+func (w *walker) add(tags []string) (bool, error) {
+	versions, err := filterVersions(w.logger, tags, w.rules)
 	if err != nil {
-		return nil, err
+		return false, err
 	}
-	return filterVersions(logger, tags, versionRules(base, def))
+	for _, v := range versions {
+		w.versions = append(w.versions, v)
+		if w.held(v) {
+			continue
+		}
+		w.missing++
+		if w.want > 0 && w.missing >= w.want {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// done is what the walk read, which is the whole history only if it reached the end.
+func (w *walker) done(end bool) *history {
+	return &history{versions: w.versions, complete: end && w.missing == 0}
+}
+
+// walkHistory reads the package's history, newest first, until it has found want versions
+// the package is missing or has read to the end, dropping the tags that aren't versions of
+// it.
+//
+// The history is read as deep as it goes. One page of a hundred was all a walk read, and
+// supabase/cli, whose newest hundred releases are almost all prereleases, held 5 of its 673
+// releases and was counted as caught up.
+func (c *Controller) walkHistory(ctx context.Context, logger *slog.Logger, pkg *state.Package, base *aquaregistry.PackageInfo, def *definition, want int, held func(string) bool) (*history, error) {
+	w := &walker{logger: logger, rules: versionRules(base, def), want: want, held: held}
+	// A package on a forge instance publishes its versions there, and the repository is
+	// the definition's. One page is read and taken for the whole: no package is on one.
+	if info := instanceOf(def, base); info != nil {
+		tags, err := c.instanceVersions(ctx, info)
+		if err != nil {
+			return nil, err
+		}
+		stop, err := w.add(tags)
+		if err != nil {
+			return nil, err
+		}
+		return w.done(!stop), nil
+	}
+	if base != nil && base.VersionSource == versionSourceTag {
+		return c.walkTags(ctx, pkg, w, true)
+	}
+	return c.walkReleases(ctx, pkg, base, def.prerelease(), w)
 }
 
 // versionRules is the definition that says which of a repository's tags are versions of
@@ -70,87 +124,113 @@ func versionRules(base *aquaregistry.PackageInfo, def *definition) *aquaregistry
 	return base
 }
 
-// listVersions reads the versions from wherever the package publishes them.
-func (c *Controller) listVersions(ctx context.Context, pkg *state.Package, base *aquaregistry.PackageInfo, def *definition, pages int) ([]string, error) {
-	// A package on a forge instance publishes them there, and the repository is the
-	// definition's: the package name begins with the instance, and the state's copy of
-	// the repository is written from what GitHub was asked for.
-	if info := instanceOf(def, base); info != nil {
-		return c.instanceVersions(ctx, info)
-	}
-
-	if base != nil && base.VersionSource == versionSourceTag {
-		return c.tagVersions(ctx, pkg, pages)
-	}
-
-	return c.releaseVersions(ctx, pkg, base, def.prerelease(), pages)
+// release is what a walk needs of one release.
+type release struct {
+	tag        string
+	prerelease bool
 }
 
-// releaseVersions reads the package's releases, newest first, or its tags when its
-// versions needn't be releases and it has none.
+// walkReleases reads the package's releases, or its tags when its versions needn't be
+// releases and it has none.
 //
 // A draft is left out. A prerelease is kept when the definition asks for them or the
 // repository has published nothing else, the rule the sweep follows.
-func (c *Controller) releaseVersions(ctx context.Context, pkg *state.Package, base *aquaregistry.PackageInfo, prerelease bool, pages int) ([]string, error) {
-	// One page is enough for the order: a run works on the newest versions, and the older
-	// ones are reached by later runs as the newest ones get recorded. A named package is
-	// read deeper.
-	releases, err := c.listReleases(ctx, pkg, pages)
+func (c *Controller) walkReleases(ctx context.Context, pkg *state.Package, base *aquaregistry.PackageInfo, prerelease bool, w *walker) (*history, error) {
+	first, last, err := c.releasePage(ctx, pkg, 1)
 	if err != nil {
 		return nil, err
 	}
-	if len(releases) == 0 && mayBeTagged(base) {
-		tags, err := c.tagVersions(ctx, pkg, pages)
+	if len(first) == 0 && mayBeTagged(base) {
+		return c.walkTags(ctx, pkg, w, prerelease)
+	}
+	keep, err := c.keepPrereleases(ctx, pkg, prerelease, first, last)
+	if err != nil {
+		return nil, err
+	}
+	return c.walkReleasePages(ctx, pkg, w, first, last, keep)
+}
+
+// walkReleasePages counts the releases from the first page on, reading the rest until the
+// walk has read enough or the releases end.
+func (c *Controller) walkReleasePages(ctx context.Context, pkg *state.Package, w *walker, releases []release, last, keep bool) (*history, error) {
+	for page := 2; ; page++ {
+		stop, err := w.add(releaseTags(releases, keep))
 		if err != nil {
 			return nil, err
 		}
-		return taggedVersions(tags, prerelease), nil
-	}
-	found := foundReleases(releases)
-	if !found.Stable && len(releases) >= versionsPerPage {
-		// A page of prereleases says nothing about the releases on the next one.
-		stable, err := c.hasStableRelease(ctx, pkg)
+		if stop || last {
+			return w.done(last && !stop), nil
+		}
+		releases, last, err = c.releasePage(ctx, pkg, page)
 		if err != nil {
 			return nil, err
 		}
-		found.Stable = stable
 	}
-	return found.Pick(prerelease), nil
 }
 
-// listReleases reads the repository's releases, newest first, as many pages as it is told.
-func (c *Controller) listReleases(ctx context.Context, pkg *state.Package, pages int) ([]*gogithub.RepositoryRelease, error) {
-	var releases []*gogithub.RepositoryRelease
-	opts := &gogithub.ListOptions{PerPage: versionsPerPage}
-	for range pages {
-		page, resp, err := c.gh.Repositories.ListReleases(ctx, pkg.RepoOwner, pkg.RepoName, opts)
-		if err != nil {
-			return nil, fmt.Errorf("list releases: %w", err)
-		}
-		releases = append(releases, page...)
-		if resp == nil || resp.NextPage == 0 {
-			break
-		}
-		opts.Page = resp.NextPage
+// releasePage reads a page of the package's releases, and says whether it was the last.
+func (c *Controller) releasePage(ctx context.Context, pkg *state.Package, page int) ([]release, bool, error) {
+	releases, last, err := readPage(ctx, c, page, func(ctx context.Context, opts *gogithub.ListOptions) ([]release, *gogithub.Response, error) {
+		return c.listReleases(ctx, pkg, opts)
+	})
+	if err != nil {
+		return nil, false, fmt.Errorf("list releases: %w", err)
 	}
-	return releases, nil
+	return releases, last, nil
 }
 
-// foundReleases reads the versions out of a page of releases, leaving out the drafts.
-func foundReleases(releases []*gogithub.RepositoryRelease) *github.Found {
-	found := &github.Found{Prereleases: map[string]struct{}{}}
-	for _, release := range releases {
-		if release.GetDraft() {
+// releaseTags is the tags of the releases, leaving out the prereleases unless they are
+// kept.
+func releaseTags(releases []release, keepPrereleases bool) []string {
+	tags := make([]string, 0, len(releases))
+	for _, r := range releases {
+		if r.prerelease && !keepPrereleases {
 			continue
 		}
-		found.Versions = append(found.Versions, release.GetTagName())
-		if release.GetPrerelease() {
-			found.Prereleases[release.GetTagName()] = struct{}{}
-			continue
-		}
-		found.Stable = true
+		tags = append(tags, r.tag)
 	}
-	return found
+	return tags
+}
+
+// listReleases reads a page of the repository's releases, leaving out the drafts.
+func (c *Controller) listReleases(ctx context.Context, pkg *state.Package, opts *gogithub.ListOptions) ([]release, *gogithub.Response, error) {
+	page, resp, err := c.gh.Repositories.ListReleases(ctx, pkg.RepoOwner, pkg.RepoName, opts)
+	if err != nil {
+		return nil, resp, err //nolint:wrapcheck
+	}
+	releases := make([]release, 0, len(page))
+	for _, r := range page {
+		if r.GetDraft() {
+			continue
+		}
+		releases = append(releases, release{tag: r.GetTagName(), prerelease: r.GetPrerelease()})
+	}
+	return releases, resp, nil
+}
+
+// keepPrereleases says whether a walk keeps the prereleases: when the definition asks for
+// them, or the repository has published nothing else.
+func (c *Controller) keepPrereleases(ctx context.Context, pkg *state.Package, prerelease bool, firstPage []release, last bool) (bool, error) {
+	if prerelease {
+		return true, nil
+	}
+	stable, err := c.stable(ctx, pkg, firstPage, last)
+	return !stable, err
+}
+
+// stable says whether the repository has published a release that isn't a prerelease,
+// from its first page of releases, and asking GitHub when that page is all prereleases and
+// isn't the last: a page of prereleases says nothing about the releases on the next one.
+func (c *Controller) stable(ctx context.Context, pkg *state.Package, firstPage []release, last bool) (bool, error) {
+	for _, r := range firstPage {
+		if !r.prerelease {
+			return true, nil
+		}
+	}
+	if last {
+		return false, nil
+	}
+	return c.hasStableRelease(ctx, pkg)
 }
 
 // hasStableRelease says whether the repository has published a release that is neither a
@@ -166,38 +246,124 @@ func (c *Controller) hasStableRelease(ctx context.Context, pkg *state.Package) (
 	return true, nil
 }
 
-// taggedVersions is the tags of a package that has no release: a tag written as a
-// prerelease is left out unless the definition asks for them or every tag is one.
-func taggedVersions(tags []string, prerelease bool) []string {
-	found := &github.Found{Versions: tags, Prereleases: map[string]struct{}{}}
-	for _, tag := range tags {
-		if github.IsPrerelease(tag) {
-			found.Prereleases[tag] = struct{}{}
-			continue
-		}
-		found.Stable = true
-	}
-	return found.Pick(prerelease)
-}
-
-// tagVersions reads the package's tags, newest first.
-func (c *Controller) tagVersions(ctx context.Context, pkg *state.Package, pages int) ([]string, error) {
-	var versions []string
-	opts := &gogithub.ListOptions{PerPage: versionsPerPage}
-	for range pages {
-		tags, resp, err := c.gh.Repositories.ListTags(ctx, pkg.RepoOwner, pkg.RepoName, opts)
+// walkTags reads the package's tags.
+//
+// A package whose versions are its tags takes every tag as one, and the definition's
+// filter decides. A package that fell back to its tags for having no release leaves out a
+// tag written as a prerelease unless the definition asks for them or every tag is one --
+// which only the last page can tell, so those are held back until a tag that isn't one is
+// read, and counted at the end if none ever is.
+func (c *Controller) walkTags(ctx context.Context, pkg *state.Package, w *walker, prerelease bool) (*history, error) {
+	f := &tagFilter{all: prerelease}
+	for page := 1; ; page++ {
+		tags, last, err := readPage(ctx, c, page, func(ctx context.Context, opts *gogithub.ListOptions) ([]string, *gogithub.Response, error) {
+			return c.listTags(ctx, pkg, opts)
+		})
 		if err != nil {
 			return nil, fmt.Errorf("list tags: %w", err)
 		}
-		for _, tag := range tags {
-			versions = append(versions, tag.GetName())
+		kept := f.keep(tags)
+		if last {
+			kept = append(kept, f.rest()...)
 		}
-		if resp == nil || resp.NextPage == 0 {
-			break
+		stop, err := w.add(kept)
+		if err != nil {
+			return nil, err
 		}
-		opts.Page = resp.NextPage
+		if stop || last {
+			return w.done(last && !stop), nil
+		}
 	}
-	return versions, nil
+}
+
+// tagFilter leaves out the tags written as prereleases once a tag that isn't one has been
+// read, and holds them back until then.
+type tagFilter struct {
+	// all keeps every tag.
+	all      bool
+	stable   bool
+	heldBack []string
+}
+
+// keep is the tags of a page that are kept.
+func (f *tagFilter) keep(tags []string) []string {
+	if f.all {
+		return tags
+	}
+	kept := make([]string, 0, len(tags))
+	for _, tag := range tags {
+		if !github.IsPrerelease(tag) {
+			f.stable = true
+			f.heldBack = nil
+			kept = append(kept, tag)
+			continue
+		}
+		if !f.stable {
+			f.heldBack = append(f.heldBack, tag)
+		}
+	}
+	return kept
+}
+
+// rest is the tags held back, which are kept when every tag was a prerelease.
+func (f *tagFilter) rest() []string {
+	if f.stable {
+		return nil
+	}
+	return f.heldBack
+}
+
+// listTags reads a page of the repository's tags.
+func (c *Controller) listTags(ctx context.Context, pkg *state.Package, opts *gogithub.ListOptions) ([]string, *gogithub.Response, error) {
+	page, resp, err := c.gh.Repositories.ListTags(ctx, pkg.RepoOwner, pkg.RepoName, opts)
+	if err != nil {
+		return nil, resp, err //nolint:wrapcheck
+	}
+	tags := make([]string, 0, len(page))
+	for _, tag := range page {
+		tags = append(tags, tag.GetName())
+	}
+	return tags, resp, nil
+}
+
+// readPage reads one page of a listing, and says whether it was the last.
+//
+// A page GitHub fails to serve is read again as splitPages smaller ones covering the same
+// range. Every request counts towards the run's pages: see maxPagesPerRun.
+func readPage[T any](ctx context.Context, c *Controller, page int, list func(context.Context, *gogithub.ListOptions) ([]T, *gogithub.Response, error)) ([]T, bool, error) {
+	c.pagesRead++
+	items, resp, err := list(ctx, &gogithub.ListOptions{Page: page, PerPage: versionsPerPage})
+	if err == nil {
+		return items, lastPage(resp), nil
+	}
+	if !serverError(err) {
+		return nil, false, err
+	}
+	const size = versionsPerPage / splitPages
+	var out []T
+	for i := range splitPages {
+		c.pagesRead++
+		part, resp, err := list(ctx, &gogithub.ListOptions{Page: (page-1)*splitPages + i + 1, PerPage: size})
+		if err != nil {
+			return nil, false, err
+		}
+		out = append(out, part...)
+		if lastPage(resp) {
+			return out, true, nil
+		}
+	}
+	return out, false, nil
+}
+
+// lastPage says whether the response names no page after it.
+func lastPage(resp *gogithub.Response) bool {
+	return resp == nil || resp.NextPage == 0
+}
+
+// serverError says whether GitHub failed to serve a request, rather than refusing it.
+func serverError(err error) bool {
+	e, ok := errors.AsType[*gogithub.ErrorResponse](err)
+	return ok && e.Response != nil && e.Response.StatusCode >= http.StatusInternalServerError
 }
 
 // instanceOf is the definition of a package on a forge instance, and nil for a package on

@@ -34,11 +34,16 @@ func settled(logger *slog.Logger, def *definition, pkg *state.Package, versions 
 		if _, ok := out[v]; ok {
 			continue
 		}
-		if slices.Contains(pkg.EmptyReleases, v) || unserved(logger, def, v) || tiedUnder(pkg, def, v) {
+		if settledVersion(logger, def, pkg, v) {
 			out[v] = struct{}{}
 		}
 	}
 	return out
+}
+
+// settledVersion says whether the registry will never hold the version: see settled.
+func settledVersion(logger *slog.Logger, def *definition, pkg *state.Package, v string) bool {
+	return slices.Contains(pkg.EmptyReleases, v) || unserved(logger, def, v) || tiedUnder(pkg, def, v)
 }
 
 // unserved says whether the definition says the version has nothing to install: no_asset,

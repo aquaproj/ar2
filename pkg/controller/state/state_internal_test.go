@@ -12,7 +12,7 @@ func filled() *state.State {
 	s := state.New()
 	s.UpdatedAt = time.Date(2026, 9, 27, 1, 2, 3, 0, time.UTC)
 	s.Packages["cli/cli"] = &state.Package{
-		RepoOwner: "cli", RepoName: "cli", Stars: 40000, Round: 3, CaughtUp: true,
+		RepoOwner: "cli", RepoName: "cli", Stars: 40000, Round: 3, CaughtUp: true, HistoryHeld: true,
 		Versions: "0123456789abcdef0123", LastDeepCheck: time.Date(2026, 9, 20, 0, 0, 0, 0, time.UTC),
 	}
 	s.Packages["anomalyco/opencode"] = &state.Package{
@@ -34,7 +34,7 @@ func TestSummary(t *testing.T) {
 	got := b.String()
 	for _, want := range []string{
 		"packages in the order            3",
-		"holding every version swept      1",
+		"holding every version            1",
 		"no run has reached               1",
 		"history never walked             2",
 		"turns the order is on            0",

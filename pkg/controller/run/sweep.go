@@ -20,9 +20,10 @@ import (
 //
 // A sweep sees the newest versions, and anything published after the history is
 // complete appears among them. What it can't see is a release dated in the past,
-// which lands further down the list, or one of a burst bigger than the sweep looks
-// at. Neither is common enough to pay for on every run and neither would ever be
-// noticed otherwise.
+// which lands further down the list, or a pull request closed without merging. Neither
+// is common enough to pay for on every run and neither would ever be noticed otherwise.
+// A burst bigger than the sweep looks at, and a definition that changed, are noticed when
+// they happen: see burst and noteDefinition.
 const deepCheckAge = 7 * 24 * time.Hour
 
 // sweep asks upstream for the newest versions of every package, in batches, and
@@ -207,64 +208,122 @@ const (
 	// found are what to generate, so nothing else is asked upstream.
 	workSweep
 	// workDeep is a package whose whole history has to be walked: one that has
-	// never been backfilled, or one whose turn it is to be checked again.
+	// never been backfilled, one with a hole in its history, or one whose turn it is
+	// to be checked again.
 	workDeep
 )
 
-// decide says what to do about a package, given what the sweep saw.
-func decide(pkg *state.Package, swept []string, now time.Time) work {
+// newFound says whether the sweep found something new for the package: what it saw isn't
+// what the package's last turn recorded.
+//
+// Such a package is worked on first in a run, ahead of the order. A package whose history
+// is being filled takes a turn of up to the breadth's step on every lap, which made a lap
+// take days, and a release waited all of it for its package's turn.
+//
+// A package whose history was never walked is walked first, as it always was, and one
+// nothing was swept for is looked at by walking: neither is new in this sense.
+func newFound(pkg *state.Package, swept []string) bool {
+	return !pkg.LastDeepCheck.IsZero() && swept != nil && pkg.Versions != state.Fingerprint(swept)
+}
+
+// needsDeep says whether the package's history is to be walked on its turn.
+func needsDeep(pkg *state.Package, swept []string, now time.Time) bool {
 	if pkg.LastDeepCheck.IsZero() || now.Sub(pkg.LastDeepCheck) > deepCheckAge {
-		return workDeep
+		return true
+	}
+	// A hole in the history is filled turn by turn rather than once a week: a week of
+	// ten versions was how cli/cli held 32 of its 213 releases.
+	if !pkg.HistoryHeld {
+		return true
 	}
 	// Nothing was swept for it: the repository is gone, renamed, or refused the
 	// request. Looking is the safe way round.
-	if swept == nil {
-		return workDeep
-	}
-	if pkg.CaughtUp && pkg.Versions == state.Fingerprint(swept) {
-		return workNone
-	}
-	return workSweep
+	return swept == nil
 }
 
-// candidateVersions returns the versions to consider for a package.
+// record writes down what the registry turned out to hold after a turn, so the next run
+// can tell whether there is anything to do without asking.
 //
-// The sweep already asked upstream, so its answer is used as it is. Walking the
-// history is the other way in, and the only one that reaches past what a sweep
-// looks at. A package named in the run is walked namedPages deep rather than one page.
-func (c *Controller) candidateVersions(ctx context.Context, logger *slog.Logger, input *Input, candidate *Candidate, def *definition, todo work, swept []string) ([]string, error) {
-	if todo == workSweep {
-		return filterVersions(logger, swept, versionRules(input.PkgInfos[candidate.Name], def))
-	}
-	pages := 1
-	if len(input.Packages) > 0 {
-		// Every candidate of a run asked for packages by name is one of them.
-		pages = namedPages
-	}
-	return c.versions(ctx, logger, candidate.Package, input.PkgInfos[candidate.Name], def, pages)
-}
-
-// record writes down what the registry turned out to hold, so the next run can tell
-// whether there is anything to do without asking.
+// caught_up is about the newest versions, the ones the sweep saw, on every turn: judged
+// on what a walk read instead, a package with a hole further down stopped being caught up
+// without anything new having been released. It is judged after the turn, with what the
+// turn opened pull requests for counted as held, since nothing comes back to look again
+// until something changes.
 //
-// What is fingerprinted is what the sweep found, when it found anything, since that is
-// what the next run compares it with. The versions this run worked on are those less the
-// ones the definition's version_filter leaves out, and a fingerprint of them never
-// matched a sweep that found one of those: the package was worked on every run for
-// nothing.
-func record(pkg *state.Package, swept, versions []string, existing map[string]struct{}, todo work) {
+// What is fingerprinted on a walk is what the sweep found, when it found anything, since
+// that is what the next run compares it with. A turn for what the sweep found records it
+// itself: see recordFound.
+func record(pkg *state.Package, swept, sweptVersions, versions []string, held func(string) bool, todo work, complete bool, now time.Time) {
+	judged := versions
+	if swept != nil {
+		judged = sweptVersions
+	}
+	pkg.CaughtUp = !slices.ContainsFunc(judged, func(v string) bool { return !held(v) })
+	if todo != workDeep {
+		return
+	}
 	pkg.Versions = state.Fingerprint(versions)
 	if swept != nil {
 		pkg.Versions = state.Fingerprint(swept)
 	}
-	pkg.CaughtUp = true
-	for _, v := range versions {
-		if _, ok := existing[v]; !ok {
-			pkg.CaughtUp = false
-			break
+	pkg.HistoryHeld = complete
+	pkg.LastDeepCheck = now
+}
+
+// recordFound records how a turn for what the sweep found ended.
+//
+// What the sweep saw is recorded once nothing it saw is left, which takes the package out
+// of the front of the next run. A version left untried -- its assets still being uploaded,
+// or the turn or the run out of room -- leaves it unrecorded, so the next run tries again
+// from the front rather than a lap later. A version that failed is left to the walk: the
+// history stops being held, so the package's next turn in the order walks it, and a
+// version that fails every time doesn't take the front of every run.
+func recordFound(pkg *state.Package, swept, sweptVersions []string, held func(string) bool, failed map[string]struct{}) {
+	anyFailed := false
+	for _, v := range sweptVersions {
+		if held(v) {
+			continue
 		}
+		if _, ok := failed[v]; !ok {
+			return
+		}
+		anyFailed = true
 	}
-	if todo == workDeep {
-		pkg.LastDeepCheck = time.Now()
+	if anyFailed {
+		pkg.HistoryHeld = false
 	}
+	pkg.Versions = state.Fingerprint(swept)
+}
+
+// foundFailed records a turn for what the sweep found that ended before anything was
+// generated: the definition couldn't be read, or what the registry holds couldn't. The
+// walk tries again on the package's turn in the order, for the reason recordFound gives.
+func foundFailed(pkg *state.Package, swept []string) {
+	pkg.Versions = state.Fingerprint(swept)
+	pkg.HistoryHeld = false
+}
+
+// burst says whether what the sweep found may have pushed versions past where it looks:
+// it saw as many versions as it reads, and the package holds none of them. Eleven
+// releases at once leave the eleventh unseen -- subtrace/subtrace published twelve -- so
+// the history is walked again.
+//
+// A sweep that saw only prereleases a package doesn't want says nothing either way, and
+// counting it would walk every package that publishes release candidates on every lap.
+func burst(sweptFull bool, sweptVersions []string, held func(string) bool) bool {
+	return sweptFull && len(sweptVersions) > 0 && !slices.ContainsFunc(sweptVersions, held)
+}
+
+// noteDefinition records the definition the package is worked on with, and stops its
+// history being held when it changed: see state.Package.Definition. A package with none
+// recorded yet only has it recorded.
+func noteDefinition(pkg *state.Package, def *definition) {
+	fp := def.fingerprint()
+	if fp == "" {
+		return
+	}
+	if pkg.Definition != "" && pkg.Definition != fp {
+		pkg.HistoryHeld = false
+	}
+	pkg.Definition = fp
 }

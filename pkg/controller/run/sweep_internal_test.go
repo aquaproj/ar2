@@ -1,141 +1,182 @@
 package run
 
 import (
+	"slices"
 	"testing"
 	"time"
 
 	aquaregistry "github.com/aquaproj/aqua/v2/pkg/config/registry"
+	aquag2 "github.com/aquaproj/aqua/v2/pkg/g2"
 	"github.com/aquaproj/ar2/pkg/github"
 	"github.com/aquaproj/ar2/pkg/state"
 	"github.com/google/go-cmp/cmp"
 )
 
-func TestDecide(t *testing.T) {
+func TestNewFound(t *testing.T) {
+	t.Parallel()
+	recent := time.Date(2026, 9, 22, 11, 0, 0, 0, time.UTC)
+	swept := []string{"v2.0.0", "v1.0.0"}
+	fp := state.Fingerprint(swept)
+	for _, tt := range []struct {
+		name  string
+		pkg   *state.Package
+		swept []string
+		want  bool
+	}{
+		{"the same as last time", &state.Package{Versions: fp, LastDeepCheck: recent}, swept, false},
+		{"a new version appeared", &state.Package{Versions: state.Fingerprint([]string{"v1.0.0"}), LastDeepCheck: recent}, swept, true},
+		// Walked first in the order, as it always was.
+		{"never walked", &state.Package{}, swept, false},
+		{"nothing swept", &state.Package{Versions: fp, LastDeepCheck: recent}, nil, false},
+	} {
+		if got := newFound(tt.pkg, tt.swept); got != tt.want {
+			t.Errorf("%s: got %v, want %v", tt.name, got, tt.want)
+		}
+	}
+}
+
+func TestNeedsDeep(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 9, 22, 12, 0, 0, 0, time.UTC)
 	recent := now.Add(-time.Hour)
 	stale := now.Add(-deepCheckAge - time.Hour)
 	swept := []string{"v2.0.0", "v1.0.0"}
-	fp := state.Fingerprint(swept)
-
-	tests := []struct {
+	for _, tt := range []struct {
 		name  string
 		pkg   *state.Package
 		swept []string
-		want  work
+		want  bool
 	}{
-		{
-			// The registry holds what upstream has, and the history was checked
-			// recently. Nothing is asked about it at all.
-			name:  "nothing to do",
-			pkg:   &state.Package{Versions: fp, CaughtUp: true, LastDeepCheck: recent},
-			swept: swept,
-			want:  workNone,
-		},
-		{
-			name:  "a new version appeared",
-			pkg:   &state.Package{Versions: state.Fingerprint([]string{"v1.0.0"}), CaughtUp: true, LastDeepCheck: recent},
-			swept: swept,
-			want:  workSweep,
-		},
-		{
-			// The versions are the ones last seen, but the registry didn't hold them
-			// all: a pull request that hasn't merged, or work the budget cut short.
-			name:  "the same versions, still not in the registry",
-			pkg:   &state.Package{Versions: fp, CaughtUp: false, LastDeepCheck: recent},
-			swept: swept,
-			want:  workSweep,
-		},
-		{
-			name:  "never backfilled",
-			pkg:   &state.Package{Versions: fp, CaughtUp: true},
-			swept: swept,
-			want:  workDeep,
-		},
-		{
-			// A release dated in the past doesn't appear among the newest, so the
-			// history is walked again from time to time.
-			name:  "the history is due a look",
-			pkg:   &state.Package{Versions: fp, CaughtUp: true, LastDeepCheck: stale},
-			swept: swept,
-			want:  workDeep,
-		},
-		{
-			// Gone, renamed, or the request was refused. Looking is the safe way
-			// round: skipping would leave it skipped forever.
-			name:  "the sweep found nothing",
-			pkg:   &state.Package{Versions: fp, CaughtUp: true, LastDeepCheck: recent},
-			swept: nil,
-			want:  workDeep,
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			if got := decide(tt.pkg, tt.swept, now); got != tt.want {
-				t.Errorf("decided %v, want %v", got, tt.want)
-			}
-		})
+		{"held and checked recently", &state.Package{HistoryHeld: true, LastDeepCheck: recent}, swept, false},
+		{"never walked", &state.Package{HistoryHeld: true}, swept, true},
+		// A release dated in the past doesn't appear among the newest.
+		{"due a look", &state.Package{HistoryHeld: true, LastDeepCheck: stale}, swept, true},
+		// A hole is filled turn by turn, not once a week.
+		{"a hole in the history", &state.Package{LastDeepCheck: recent}, swept, true},
+		{"the sweep found nothing", &state.Package{HistoryHeld: true, LastDeepCheck: recent}, nil, true},
+	} {
+		if got := needsDeep(tt.pkg, tt.swept, now); got != tt.want {
+			t.Errorf("%s: got %v, want %v", tt.name, got, tt.want)
+		}
 	}
 }
 
-// What the registry holds is the only thing that says a package is done with. A
-// pull request that fails CI is never merged, and a package marked done for work
-// that didn't land would never be looked at again.
+func heldOf(versions ...string) func(string) bool {
+	return func(v string) bool { return slices.Contains(versions, v) }
+}
+
+// What the registry holds is the only thing that says a package is done with. A pull
+// request that fails CI is never merged, and a package marked done for work that didn't
+// land would never be looked at again.
 func TestRecord(t *testing.T) {
 	t.Parallel()
-	versions := []string{"v2.0.0", "v1.0.0"}
-
-	held := &state.Package{}
-	record(held, nil, versions, map[string]struct{}{"v2.0.0": {}, "v1.0.0": {}}, workSweep)
-	if !held.CaughtUp {
-		t.Error("the registry held every version and the package isn't caught up")
-	}
-	if held.Versions != state.Fingerprint(versions) {
-		t.Error("the versions weren't fingerprinted")
-	}
-	if !held.LastDeepCheck.IsZero() {
-		t.Error("a sweep counted as having walked the history")
-	}
-
-	missing := &state.Package{}
-	record(missing, nil, versions, map[string]struct{}{"v1.0.0": {}}, workDeep)
-	if missing.CaughtUp {
-		t.Error("a version the registry doesn't hold left the package caught up")
-	}
-	if missing.LastDeepCheck.IsZero() {
-		t.Error("walking the history wasn't recorded")
-	}
-}
-
-// What is fingerprinted is what the sweep found, which is what the next run compares it
-// with, rather than what was left after the version_filter.
-func TestRecord_swept(t *testing.T) {
-	t.Parallel()
+	now := time.Date(2026, 9, 22, 12, 0, 0, 0, time.UTC)
 	swept := []string{"v2.0.0", "v2.0.0-nightly", "v1.0.0"}
+	sweptVersions := []string{"v2.0.0", "v1.0.0"}
+	history := []string{"v2.0.0", "v1.0.0", "v0.9.0"}
+
+	// caught_up is about the newest, so a hole further down leaves it.
 	pkg := &state.Package{}
-	record(pkg, swept, []string{"v2.0.0", "v1.0.0"}, map[string]struct{}{"v2.0.0": {}, "v1.0.0": {}}, workSweep)
+	record(pkg, swept, sweptVersions, history, heldOf("v2.0.0", "v1.0.0"), workDeep, false, now)
+	if !pkg.CaughtUp {
+		t.Error("the package holds the newest and isn't caught up")
+	}
+	if pkg.HistoryHeld {
+		t.Error("a walk that didn't hold everything left the history held")
+	}
 	if pkg.Versions != state.Fingerprint(swept) {
 		t.Error("the fingerprint isn't the sweep's")
 	}
-	if !pkg.CaughtUp {
-		t.Error("the package isn't caught up")
+	if !pkg.LastDeepCheck.Equal(now) {
+		t.Error("the walk wasn't recorded")
 	}
 }
 
-// A package with no release is read by its tags. One written as a prerelease is left out,
-// unless the package asks for them or every tag is one.
-func TestTaggedVersions(t *testing.T) {
+// A walk that read the whole history and found nothing missing holds it, and the newest
+// still decide caught_up.
+func TestRecord_complete(t *testing.T) {
 	t.Parallel()
-	tags := []string{"v4.3.0-rc2", "v4.2.0"}
-	if diff := cmp.Diff([]string{"v4.2.0"}, taggedVersions(tags, false)); diff != "" {
-		t.Errorf("(-want +got):\n%s", diff)
+	now := time.Date(2026, 9, 22, 12, 0, 0, 0, time.UTC)
+	swept := []string{"v2.0.0", "v2.0.0-nightly", "v1.0.0"}
+	sweptVersions := []string{"v2.0.0", "v1.0.0"}
+	history := []string{"v2.0.0", "v1.0.0", "v0.9.0"}
+	pkg := &state.Package{}
+	record(pkg, swept, sweptVersions, history, heldOf("v1.0.0", "v0.9.0"), workDeep, true, now)
+	if pkg.CaughtUp {
+		t.Error("a newest version the registry doesn't hold left the package caught up")
 	}
-	if diff := cmp.Diff(tags, taggedVersions(tags, true)); diff != "" {
-		t.Errorf("asked for prereleases (-want +got):\n%s", diff)
+	if !pkg.HistoryHeld {
+		t.Error("a complete walk didn't hold the history")
 	}
-	if diff := cmp.Diff([]string{"v0.1.0-alpha"}, taggedVersions([]string{"v0.1.0-alpha"}, false)); diff != "" {
-		t.Errorf("nothing but prereleases (-want +got):\n%s", diff)
+
+	// A turn for what the sweep found judges caught_up and leaves the rest.
+	pkg = &state.Package{HistoryHeld: true}
+	record(pkg, swept, sweptVersions, sweptVersions, heldOf("v2.0.0", "v1.0.0"), workSweep, false, now)
+	if !pkg.CaughtUp || !pkg.HistoryHeld || pkg.Versions != "" || !pkg.LastDeepCheck.IsZero() {
+		t.Errorf("a sweep turn recorded %+v", pkg)
+	}
+}
+
+// What the sweep found is recorded once nothing it found is left untried, and a failure
+// leaves it to the walk.
+func TestRecordFound(t *testing.T) {
+	t.Parallel()
+	swept := []string{"v2.0.0", "v1.0.0"}
+	fp := state.Fingerprint(swept)
+
+	pkg := &state.Package{HistoryHeld: true}
+	recordFound(pkg, swept, swept, heldOf("v2.0.0", "v1.0.0"), nil)
+	if pkg.Versions != fp || !pkg.HistoryHeld {
+		t.Errorf("everything held: %+v", pkg)
+	}
+
+	pkg = &state.Package{HistoryHeld: true}
+	recordFound(pkg, swept, swept, heldOf("v1.0.0"), nil)
+	if pkg.Versions != "" || !pkg.HistoryHeld {
+		t.Errorf("a version left untried: %+v", pkg)
+	}
+
+	pkg = &state.Package{HistoryHeld: true}
+	recordFound(pkg, swept, swept, heldOf("v1.0.0"), map[string]struct{}{"v2.0.0": {}})
+	if pkg.Versions != fp || pkg.HistoryHeld {
+		t.Errorf("a version failed: %+v", pkg)
+	}
+}
+
+func TestBurst(t *testing.T) {
+	t.Parallel()
+	versions := []string{"v1.2.0", "v1.1.0"}
+	if !burst(true, versions, heldOf()) {
+		t.Error("a full sweep of versions none of which is held isn't a burst")
+	}
+	if burst(true, versions, heldOf("v1.1.0")) {
+		t.Error("a sweep reaching a held version is a burst")
+	}
+	if burst(false, versions, heldOf()) {
+		t.Error("a sweep that saw fewer than it reads is a burst")
+	}
+	// Only prereleases the package doesn't want.
+	if burst(true, nil, heldOf()) {
+		t.Error("a sweep of nothing wanted is a burst")
+	}
+}
+
+func TestNoteDefinition(t *testing.T) {
+	t.Parallel()
+	def := &definition{config: &aquag2.Config{}}
+	pkg := &state.Package{HistoryHeld: true}
+	noteDefinition(pkg, def)
+	if pkg.Definition == "" || !pkg.HistoryHeld {
+		t.Errorf("the first definition: %+v", pkg)
+	}
+	noteDefinition(pkg, def)
+	if !pkg.HistoryHeld {
+		t.Error("the same definition stopped the history being held")
+	}
+	pkg.Definition = "something else"
+	noteDefinition(pkg, def)
+	if pkg.HistoryHeld || pkg.Definition != def.fingerprint() {
+		t.Errorf("a changed definition: %+v", pkg)
 	}
 }
 

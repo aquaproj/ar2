@@ -32,7 +32,7 @@ func Summary(w io.Writer, s *state.State) error {
 	p := s.Progress()
 	var b strings.Builder
 	fmt.Fprintf(&b, "packages in the order            %d\n", p.Packages)
-	fmt.Fprintf(&b, "holding every version swept      %d\n", p.CaughtUp)
+	fmt.Fprintf(&b, "holding every version            %d\n", p.CaughtUp)
 	fmt.Fprintf(&b, "no run has reached               %d\n", p.Untouched)
 	fmt.Fprintf(&b, "history never walked             %d\n", p.Unwalked)
 	fmt.Fprintf(&b, "turns the order is on            %d\n", p.Lap)
@@ -86,6 +86,7 @@ func writePackage(b *strings.Builder, s *state.State, name string) {
 	fmt.Fprintf(b, "  turns                          %d\n", pkg.Round)
 	fmt.Fprintf(b, "  behind the order by            %d\n", pkg.Round-s.Progress().Lap)
 	fmt.Fprintf(b, "  holds every version swept      %t\n", pkg.CaughtUp)
+	fmt.Fprintf(b, "  holds the whole history        %t\n", pkg.HistoryHeld)
 	if pkg.LastDeepCheck.IsZero() {
 		b.WriteString("  history walked                 never\n")
 	} else {
