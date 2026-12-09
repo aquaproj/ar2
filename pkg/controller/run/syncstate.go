@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"time"
 
 	aquaregistry "github.com/aquaproj/aqua/v2/pkg/config/registry"
 	"github.com/aquaproj/ar2/pkg/github"
@@ -56,7 +55,6 @@ func (c *Controller) SyncState(ctx context.Context, logger *slog.Logger, s *stat
 		}
 		s.Packages[name] = pkg
 	}
-	s.UpdatedAt = time.Now()
 	return true, nil
 }
 

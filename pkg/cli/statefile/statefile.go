@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"time"
 
 	"github.com/aquaproj/ar2/pkg/cli/token"
 	"github.com/aquaproj/ar2/pkg/state"
@@ -54,8 +55,9 @@ func Read(ctx context.Context, logger *slogutil.Logger, flags *state.Flags, path
 	return state.New(), nil
 }
 
-// Write stores the state where it was read from.
+// Write stores the state where it was read from, as written now.
 func Write(ctx context.Context, logger *slogutil.Logger, flags *state.Flags, path string, s *state.State) error {
+	s.UpdatedAt = time.Now()
 	if path != "" {
 		logger.Info("writing the state to a file", "path", path)
 		if err := state.Write(path, s); err != nil {

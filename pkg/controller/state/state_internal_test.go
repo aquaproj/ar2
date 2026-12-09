@@ -18,6 +18,8 @@ func filled() *state.State {
 	s.Packages["anomalyco/opencode"] = &state.Package{
 		RepoOwner: "anomalyco", RepoName: "opencode", Round: 2,
 	}
+	// Left out of the order by the configuration before its first turn, so it is no
+	// part of the lap.
 	s.Packages["foo/bar"] = &state.Package{Round: 0}
 	s.Renamed = map[string]string{"sst/opencode": "anomalyco/opencode"}
 	return s
@@ -37,7 +39,7 @@ func TestSummary(t *testing.T) {
 		"holding every version            1",
 		"no run has reached               1",
 		"history never walked             2",
-		"turns the order is on            0",
+		"turns the order is on            2",
 		"waiting for that turn            1",
 		"names moved to another           1",
 		"written                          2026-09-27T01:02:03Z",
@@ -73,7 +75,7 @@ func TestPackages(t *testing.T) {
 		"repository                     cli/cli",
 		"stars                          40000",
 		"turns                          3",
-		"behind the order by            3",
+		"behind the order by            1",
 		"holds every version swept      true",
 		"history walked                 2026-09-20T00:00:00Z",
 		"versions last swept            0123456789ab",
