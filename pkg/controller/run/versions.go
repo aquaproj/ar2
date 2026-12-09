@@ -37,8 +37,10 @@ type history struct {
 	// versions are the versions of the package read, newest first as upstream lists them,
 	// up to where the walk stopped.
 	versions []string
-	// complete says the walk read to the last page and found nothing missing.
-	complete bool
+	// end says the walk read to the last page: every version the package is missing is
+	// among versions. Whether it holds its history is known once the turn has worked on
+	// them -- see record.
+	end bool
 }
 
 // walker counts what a walk reads, page by page, and says when to stop.
@@ -75,7 +77,7 @@ func (w *walker) add(tags []string) (bool, error) {
 
 // done is what the walk read, which is the whole history only if it reached the end.
 func (w *walker) done(end bool) *history {
-	return &history{versions: w.versions, complete: end && w.missing == 0}
+	return &history{versions: w.versions, end: end}
 }
 
 // walkHistory reads the package's history, newest first, until it has found want versions

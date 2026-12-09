@@ -348,10 +348,15 @@ func (c *Controller) runFound(ctx context.Context, r *runState) bool {
 		if !newFound(candidate.Package, versions) || slowWaiting(candidate) || c.passedOver(r.logger, candidate, r.inFlight, r.moved) {
 			continue
 		}
-		r.taken[candidate.Name] = struct{}{}
 		n, tried, err := c.runPackage(ctx, r.logger, r.input, candidate, r.input.Limit-r.attempted, workSweep, versions, sweptFull(found), r.breadth, r.inFlight)
 		if err != nil {
 			foundFailed(candidate.Package, versions)
+		}
+		if tried > 0 || err != nil {
+			// A turn that tried nothing -- what the sweep found changed only in tags the
+			// definition leaves out, or was held already -- leaves the package its turn
+			// in the order, or one whose nightly tags change every run never had one.
+			r.taken[candidate.Name] = struct{}{}
 		}
 		r.add(candidate, n, tried, err)
 	}
@@ -741,10 +746,16 @@ func (c *Controller) runPackage(ctx context.Context, logger *slog.Logger, input 
 
 	share, ok := c.shareOf(logger, def, candidate.Name, turnShare(budget, existing, breadth, len(input.Packages) > 0), inFlight)
 	if !ok {
+		if todo == workSweep {
+			// What the sweep found waits for the first pull request, and is left to
+			// the walk that follows it: unrecorded, the package was taken first in
+			// every run until it merged, for nothing.
+			foundFailed(pkg, swept)
+		}
 		return 0, 0, nil
 	}
 
-	sweptVersions, versions, complete, err := c.turnVersions(ctx, logger, input, candidate, def, todo, swept, sweptFull, share, held)
+	sweptVersions, versions, end, err := c.turnVersions(ctx, logger, input, candidate, def, todo, swept, sweptFull, share, held)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -762,7 +773,7 @@ func (c *Controller) runPackage(ctx context.Context, logger *slog.Logger, input 
 	for _, v := range generated {
 		held.add(v.Version)
 	}
-	t := &turn{todo: todo, swept: swept, sweptVersions: sweptVersions, versions: versions, complete: complete}
+	t := &turn{todo: todo, swept: swept, sweptVersions: sweptVersions, versions: versions, end: end}
 	t.record(pkg, held, failed)
 	return len(generated), attempted, nil
 }
@@ -797,11 +808,11 @@ type turn struct {
 	swept         []string
 	sweptVersions []string
 	versions      []string
-	complete      bool
+	end           bool
 }
 
 func (t *turn) record(pkg *state.Package, held *holdings, failed map[string]struct{}) {
-	record(pkg, t.swept, t.sweptVersions, t.versions, held.has, t.todo, t.complete, time.Now())
+	record(pkg, t.swept, t.sweptVersions, t.versions, held.has, t.todo, t.end, time.Now())
 	if t.todo == workSweep {
 		recordFound(pkg, t.swept, t.sweptVersions, held.has, failed)
 	}
@@ -1170,7 +1181,7 @@ func noteFailed(failed map[string]struct{}, tag string, err error) {
 
 // turnVersions is the versions a turn works on: what the sweep found that are versions of
 // the package, and either those or what a walk of the history read. It also says whether
-// the walk read the whole history and found nothing missing.
+// the walk read to the end.
 func (c *Controller) turnVersions(ctx context.Context, logger *slog.Logger, input *Input, candidate *Candidate, def *definition, todo work, swept []string, sweptFull bool, share *share, held *holdings) ([]string, []string, bool, error) {
 	base := input.PkgInfos[candidate.Name]
 	var sweptVersions []string
@@ -1186,7 +1197,7 @@ func (c *Controller) turnVersions(ctx context.Context, logger *slog.Logger, inpu
 		if err != nil {
 			return nil, nil, false, err
 		}
-		return sweptVersions, h.versions, h.complete, nil
+		return sweptVersions, h.versions, h.end, nil
 	}
 	if burst(sweptFull, sweptVersions, held.has) {
 		logger.Info("the sweep found only versions the registry doesn't hold, so more may be further down",

@@ -114,38 +114,37 @@ func walk(t *testing.T, l *listing, base *aquaregistry.PackageInfo, want int, he
 	return h, *requests, c
 }
 
-// The history is read to its end however deep it goes, and is held when nothing in it is
-// missing.
+// The history is read to its end however deep it goes.
 func TestWalkHistory_toTheEnd(t *testing.T) {
 	t.Parallel()
 	all := versionsDown(1250)
 	h, requests, c := walk(t, &listing{tags: all}, nil, 30, func(string) bool { return true })
-	if len(h.versions) != 1250 || !h.complete {
-		t.Errorf("read %d versions, complete %v; want 1250, complete", len(h.versions), h.complete)
+	if len(h.versions) != 1250 || !h.end {
+		t.Errorf("read %d versions, end %v; want 1250, the end", len(h.versions), h.end)
 	}
 	if requests != 13 || c.pagesRead != 13 {
 		t.Errorf("made %d requests and counted %d pages, want 13", requests, c.pagesRead)
 	}
 }
 
-// A walk ends once it has found as many missing versions as the turn may try, and the
-// history isn't held.
+// A walk ends once it has found as many missing versions as the turn may try, short of
+// the end.
 func TestWalkHistory_stopsAtWant(t *testing.T) {
 	t.Parallel()
 	all := versionsDown(1250)
 	// The newest 250 are held, and everything older is missing.
 	held := func(v string) bool { return slices.Index(all, v) < 250 }
 	h, requests, _ := walk(t, &listing{tags: all}, nil, 30, held)
-	if len(h.versions) != 280 || h.complete {
-		t.Errorf("read %d versions, complete %v; want 280, not complete", len(h.versions), h.complete)
+	if len(h.versions) != 280 || h.end {
+		t.Errorf("read %d versions, end %v; want 280, not the end", len(h.versions), h.end)
 	}
 	if requests != 3 {
 		t.Errorf("made %d requests, want 3", requests)
 	}
-	// Read to the end, but something was missing.
+	// Fewer missing than the turn may try: read to the end.
 	h, _, _ = walk(t, &listing{tags: versionsDown(5)}, nil, 30, func(v string) bool { return v != "v0.1.0" })
-	if len(h.versions) != 5 || h.complete {
-		t.Errorf("read %d versions, complete %v; want 5, not complete", len(h.versions), h.complete)
+	if len(h.versions) != 5 || !h.end {
+		t.Errorf("read %d versions, end %v; want 5, the end", len(h.versions), h.end)
 	}
 }
 
@@ -153,8 +152,8 @@ func TestWalkHistory_stopsAtWant(t *testing.T) {
 func TestWalkHistory_serverError(t *testing.T) {
 	t.Parallel()
 	h, requests, _ := walk(t, &listing{tags: versionsDown(160), failAbove: 50}, nil, 0, func(string) bool { return true })
-	if diff := cmp.Diff(versionsDown(160), h.versions); diff != "" || !h.complete {
-		t.Errorf("complete %v (-want +got):\n%s", h.complete, diff)
+	if diff := cmp.Diff(versionsDown(160), h.versions); diff != "" || !h.end {
+		t.Errorf("end %v (-want +got):\n%s", h.end, diff)
 	}
 	// Page one: 1 + 4, page two: 1 + 3, the third of which is the last.
 	if requests != 9 {

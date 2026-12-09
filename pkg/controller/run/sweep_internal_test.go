@@ -92,8 +92,8 @@ func TestRecord(t *testing.T) {
 	}
 }
 
-// A walk that read the whole history and found nothing missing holds it, and the newest
-// still decide caught_up.
+// A walk that read to the end holds the history once nothing it read is missing, counting
+// what the turn opened pull requests for, and the newest still decide caught_up.
 func TestRecord_complete(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 9, 22, 12, 0, 0, 0, time.UTC)
@@ -105,8 +105,15 @@ func TestRecord_complete(t *testing.T) {
 	if pkg.CaughtUp {
 		t.Error("a newest version the registry doesn't hold left the package caught up")
 	}
-	if !pkg.HistoryHeld {
-		t.Error("a complete walk didn't hold the history")
+	if pkg.HistoryHeld {
+		t.Error("a walk to the end with a version missing held the history")
+	}
+
+	// v2.0.0 was missing when the walk read it, and the turn opened its pull request.
+	pkg = &state.Package{}
+	record(pkg, swept, sweptVersions, history, heldOf("v2.0.0", "v1.0.0", "v0.9.0"), workDeep, true, now)
+	if !pkg.CaughtUp || !pkg.HistoryHeld {
+		t.Errorf("a walk to the end with nothing left missing recorded %+v", pkg)
 	}
 
 	// A turn for what the sweep found judges caught_up and leaves the rest.
