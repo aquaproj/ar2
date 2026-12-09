@@ -2,16 +2,17 @@ package run
 
 import (
 	"errors"
-	"strings"
 
+	aquaresolve "github.com/aquaproj/aqua/v2/pkg/resolve"
 	"github.com/aquaproj/ar2/pkg/generate"
 	"github.com/aquaproj/ar2/pkg/state"
 )
 
-// errNoSupportedEnv is the wording of aqua's error for a definition that resolves to no
-// environment for the version. aqua doesn't export the error, so it is told by its words,
-// and a test holds them to what aqua returns: see sameFailureReason.
-const errNoSupportedEnv = "the package supports no environment"
+// reasonNoSupportedEnv is the reason recorded for a definition that resolves to no
+// environment for the version (aqua's resolve.ErrNoSupportedEnv). It is ar2's own words
+// rather than the error's, so that a change to aqua's wording changes neither what is
+// recorded nor how recorded failures are read: see readsRelease.
+const reasonNoSupportedEnv = "the package supports no environment"
 
 // sameFailureReason says whether the error is one the same release fails with every time
 // under the same definition, aqua and ar2, and if so the reason to record.
@@ -33,8 +34,8 @@ func sameFailureReason(err error) (string, bool) {
 		return "the release has no asset for any environment", true
 	case errors.Is(err, errPublishedNothing):
 		return errPublishedNothing.Error(), true
-	case strings.Contains(err.Error(), errNoSupportedEnv):
-		return errNoSupportedEnv, true
+	case errors.Is(err, aquaresolve.ErrNoSupportedEnv):
+		return reasonNoSupportedEnv, true
 	}
 	return "", false
 }
@@ -44,7 +45,7 @@ func sameFailureReason(err error) (string, bool) {
 // one naming its packages -- may read a release halfway through its upload and doesn't
 // record such a reason.
 func readsRelease(reason string) bool {
-	return reason != errNoSupportedEnv
+	return reason != reasonNoSupportedEnv
 }
 
 // build is what a recorded failure is held to besides the definition: the ar2 that ran and
