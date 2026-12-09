@@ -87,11 +87,21 @@ func forgetSameFailure(pkg *state.Package, version string) {
 // next turn, which is what tries them again: one holding everything else would otherwise
 // be passed over until its weekly look.
 //
-// It is the package's last walk that is compared rather than each record, so a record the
-// walk can't try -- its tag deleted, or the turn out of tries before reaching it -- doesn't
-// make every turn a walk.
+// The package's last walk is compared as well as the records, so a record the walk can't
+// try -- its tag deleted, or the turn out of tries before reaching it -- doesn't make every
+// turn a walk; and the records are, so one a turn for what the sweep found has just made
+// under this ar2 and aqua doesn't make the next turn one.
 func sameFailuresStale(pkg *state.Package, ar2 string) bool {
-	return len(pkg.SameFailures) > 0 && pkg.SameFailuresRetried != build(ar2)
+	if pkg.SameFailuresRetried == build(ar2) {
+		return false
+	}
+	aqua := selectorVersion()
+	for _, f := range pkg.SameFailures {
+		if f.AR2 != ar2 || f.Aqua != aqua {
+			return true
+		}
+	}
+	return false
 }
 
 // retriedSameFailures records, at the end of a turn that walked the history, the ar2 and

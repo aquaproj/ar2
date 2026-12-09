@@ -165,6 +165,9 @@ func TestSameFailuresStale(t *testing.T) {
 		t.Error("a package without records is walked for them")
 	}
 	recordSameFailure(pkg, def, "0.15.60", "v1.0.0", "the release has no asset for any environment")
+	if sameFailuresStale(pkg, "0.15.60") {
+		t.Error("a record made under this ar2 has the history walked for it")
+	}
 	if !sameFailuresStale(pkg, "0.15.61") {
 		t.Error("records never walked for aren't tried")
 	}
