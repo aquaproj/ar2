@@ -252,6 +252,9 @@ type Input struct {
 	// BaseBranch is aqua-registry-g2's default branch, where the registry's own
 	// configuration is.
 	BaseBranch string
+	// AR2Version is the ar2 that is running. A version that failed in a way it fails
+	// every time is passed over until it, aqua or the definition changes.
+	AR2Version string
 }
 
 // Run generates registry.json for up to Limit package versions.
@@ -375,7 +378,7 @@ func (c *Controller) runOrder(ctx context.Context, r *runState) {
 		if !takeTurn(r.logger, candidate) {
 			continue
 		}
-		todo, versions := c.todo(r.logger, candidate, r.inFlight, r.moved, r.swept, r.now, len(r.input.Packages) != 0)
+		todo, versions := c.todo(r.logger, candidate, r.inFlight, r.moved, r.swept, r.now, len(r.input.Packages) != 0, r.input.AR2Version)
 		if todo == workNone {
 			continue
 		}
@@ -506,7 +509,10 @@ func timeUp(input *Input) bool {
 // a sweep reads are missing: anomalyco/opencode's v1.18.4 to v1.18.22, generated again after
 // its definition was fixed, were further down than the sweep reaches the next day. The run's
 // limit bounds what is generated, and the caps on pages and on the API's budget what is read.
-func (c *Controller) todo(logger *slog.Logger, candidate *Candidate, inFlight, moved map[string]struct{}, swept map[string]*github.Found, now time.Time, named bool) (work, []string) {
+//
+// A package with failures recorded under another ar2 or aqua has its history walked too:
+// that is what tries them again (see sameFailuresStale).
+func (c *Controller) todo(logger *slog.Logger, candidate *Candidate, inFlight, moved map[string]struct{}, swept map[string]*github.Found, now time.Time, named bool, ar2 string) (work, []string) {
 	if c.passedOver(logger, candidate, inFlight, moved) {
 		return workNone, nil
 	}
@@ -514,7 +520,7 @@ func (c *Controller) todo(logger *slog.Logger, candidate *Candidate, inFlight, m
 	// release candidate doesn't make every package of it look as though it had
 	// something new.
 	versions := swept[candidate.Package.RepoOwner+"/"+candidate.Package.RepoName].Pick(candidate.Package.Prerelease)
-	if named || needsDeep(candidate.Package, versions, now) {
+	if named || needsDeep(candidate.Package, versions, now) || sameFailuresStale(candidate.Package, ar2) {
 		return workDeep, versions
 	}
 	// The newest versions upstream were worked on when the sweep found them, and the
@@ -739,7 +745,7 @@ func (c *Controller) runPackage(ctx context.Context, logger *slog.Logger, input 
 		return 0, 0, err
 	}
 
-	existing, held, err := c.holdings(ctx, logger, def, candidate, inFlight)
+	existing, held, err := c.holdings(ctx, logger, def, candidate, input.AR2Version, inFlight)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -815,7 +821,13 @@ func (t *turn) record(pkg *state.Package, held *holdings, failed map[string]stru
 	record(pkg, t.swept, t.sweptVersions, t.versions, held.has, t.todo, t.end, time.Now())
 	if t.todo == workSweep {
 		recordFound(pkg, t.swept, t.sweptVersions, held.has, failed)
+		return
 	}
+	// Here, with the walk that had them in front of it, rather than at the start of the
+	// turn: a turn that ended before generating anything -- the definition unreadable, its
+	// first pull request still open -- tried none of them, and a package holding the rest
+	// would then be passed over until its weekly look.
+	retriedSameFailures(pkg, held.ar2, t.versions, t.end, held.settledOtherwise)
 }
 
 // publish takes what a package's turn generated to pull requests, or to files when the run
@@ -1024,11 +1036,15 @@ type holdings struct {
 	versions map[string]struct{}
 	branch   func(pkgName, version string) (string, bool)
 	inFlight map[string]struct{}
+	// ar2 is the ar2 that is running, which a recorded failure is held to.
+	ar2 string
+	// existing is what the registry holds, without the pull requests.
+	existing map[string]struct{}
 }
 
 // holdings reads what the package's turn passes over. It also returns what the registry
 // holds, which is what a turn's share and its pull request are worked out from.
-func (c *Controller) holdings(ctx context.Context, logger *slog.Logger, def *definition, candidate *Candidate, inFlight map[string]struct{}) (map[string]struct{}, *holdings, error) {
+func (c *Controller) holdings(ctx context.Context, logger *slog.Logger, def *definition, candidate *Candidate, ar2 string, inFlight map[string]struct{}) (map[string]struct{}, *holdings, error) {
 	existing, decided, err := c.known(ctx, logger, candidate.Name, inFlight)
 	if err != nil {
 		return nil, nil, err
@@ -1037,7 +1053,10 @@ func (c *Controller) holdings(ctx context.Context, logger *slog.Logger, def *def
 	if err != nil {
 		return nil, nil, err
 	}
-	return existing, newHoldings(logger, def, candidate, union(decided, waitingVersions), c.g2.VersionHeadBranch, inFlight), nil
+	held := newHoldings(logger, def, candidate, union(decided, waitingVersions), c.g2.VersionHeadBranch, inFlight)
+	held.ar2 = ar2
+	held.existing = existing
+	return existing, held, nil
 }
 
 func newHoldings(logger *slog.Logger, def *definition, candidate *Candidate, versions map[string]struct{}, branch func(pkgName, version string) (string, bool), inFlight map[string]struct{}) *holdings {
@@ -1052,12 +1071,23 @@ func newHoldings(logger *slog.Logger, def *definition, candidate *Candidate, ver
 	}
 }
 
+// settledOtherwise says whether the version is passed over for a reason that isn't a
+// recorded failure and won't go away by itself: the registry holds it, or the definition or
+// the state says it never will. A version in an open pull request isn't one, since the pull
+// request may be closed.
+func (h *holdings) settledOtherwise(v string) bool {
+	if _, ok := h.existing[v]; ok {
+		return true
+	}
+	return settledOtherwise(h.logger, h.def, h.pkg, v)
+}
+
 // has says whether the version is passed over.
 func (h *holdings) has(v string) bool {
 	if _, ok := h.versions[v]; ok {
 		return true
 	}
-	if settledVersion(h.logger, h.def, h.pkg, v) {
+	if settledVersion(h.logger, h.def, h.pkg, h.ar2, v) {
 		return true
 	}
 	if branch, ok := h.branch(h.pkgName, v); ok {
@@ -1253,13 +1283,32 @@ func (c *Controller) generateVersions(ctx context.Context, logger *slog.Logger, 
 			if verify.Tampered(err) {
 				out.tampered = append(out.tampered, &tamperedVersion{version: tag, reason: err.Error()})
 			}
+			c.noteSameFailure(logger, input, def, candidate, tag, settle, err)
 			continue
 		}
 		candidate.Package.PutBack = 0
 		delete(candidate.Package.Ties, tag)
+		forgetSameFailure(candidate.Package, tag)
 		generated = append(generated, v)
 	}
 	return generated, out, attempted, failed
+}
+
+// noteSameFailure records a version whose attempt failed the way it fails every time, so that
+// it is passed over until the definition, aqua or ar2 changes (see sameFailureReason).
+//
+// A run that doesn't wait for a release's assets to settle -- settle is zero for one naming
+// its packages -- records only what doesn't read the release: one read halfway through its
+// upload, with checksums.txt up and the builds not yet, has no asset for any environment
+// for the next few minutes and not after.
+func (c *Controller) noteSameFailure(logger *slog.Logger, input *Input, def *definition, candidate *Candidate, tag string, settle time.Duration, err error) {
+	reason, ok := sameFailureReason(err)
+	if !ok || settle <= 0 && readsRelease(reason) {
+		return
+	}
+	recordSameFailure(candidate.Package, def, input.AR2Version, tag, reason)
+	logger.Info("the version fails the same way under this definition, aqua and ar2, so it is passed over until one of them changes",
+		"package", candidate.Name, "version", tag, "reason", reason)
 }
 
 // passOver says whether the version's error is one that isn't an attempt: a release with

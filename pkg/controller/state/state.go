@@ -13,6 +13,7 @@ package state
 import (
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -97,6 +98,13 @@ func writePackage(b *strings.Builder, s *state.State, name string) {
 	}
 	for _, from := range heldUnder(s, name) {
 		fmt.Fprintf(b, "  also held under                %s\n", from)
+	}
+	// Whether each is still passed over isn't said: that is held to the ar2 the registry
+	// runs, which is rarely the one running here, and to the definition, which isn't read
+	// here. The ar2 it was recorded under is what to compare with the registry's pin.
+	for _, v := range slices.Sorted(maps.Keys(pkg.SameFailures)) {
+		f := pkg.SameFailures[v]
+		fmt.Fprintf(b, "  fails the same way             %s (ar2 %s): %s\n", v, f.AR2, f.Reason)
 	}
 }
 
