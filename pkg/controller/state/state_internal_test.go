@@ -124,3 +124,23 @@ func TestPackages_neverWalked(t *testing.T) {
 		t.Errorf("got:\n%s", b.String())
 	}
 }
+
+// A package's recorded failures are listed in version order, each with the ar2 it was
+// recorded under and why.
+func TestPackages_sameFailures(t *testing.T) {
+	t.Parallel()
+	s := state.New()
+	s.Packages["kdheepak/taskwarrior-tui"] = &state.Package{SameFailures: map[string]*state.SameFailure{
+		"v0.26.10": {Reason: "the release has no asset for any environment", AR2: "0.15.60"},
+		"v0.26.1":  {Reason: "the release publishes nothing for any environment", AR2: "0.15.59"},
+	}}
+	var b strings.Builder
+	if err := Packages(&b, s, []string{"kdheepak/taskwarrior-tui"}); err != nil {
+		t.Fatal(err)
+	}
+	want := "  fails the same way             v0.26.1 (ar2 0.15.59): the release publishes nothing for any environment\n" +
+		"  fails the same way             v0.26.10 (ar2 0.15.60): the release has no asset for any environment\n"
+	if !strings.HasSuffix(b.String(), want) {
+		t.Errorf("got:\n%s\nwant it to end with:\n%s", b.String(), want)
+	}
+}

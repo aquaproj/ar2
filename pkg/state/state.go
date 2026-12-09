@@ -205,10 +205,36 @@ type Package struct {
 	// definition they tie the same way, so they are passed over until it changes: a filter
 	// added to it is what settles them.
 	Ties map[string]string `json:"ties,omitempty"`
+	// SameFailures are the versions whose attempt failed in a way the same release fails
+	// every time under the same definition, aqua and ar2: no asset of the release is for
+	// any environment, every environment's asset was refused, or the definition resolves
+	// to no environment. They are passed over while all three are what they were, so a
+	// version that will never generate doesn't take a turn's try on every run --
+	// kdheepak/taskwarrior-tui's v0.26.10, deb and rpm alone, took its turn's only try on
+	// every lap and kept every older version from being reached.
+	SameFailures map[string]*SameFailure `json:"same_failures,omitempty"`
+	// SameFailuresRetried is the ar2 and aqua the package's history was last walked
+	// under, as "<ar2>@<aqua>". A package whose SameFailures were recorded under another
+	// pair has its history walked on its next turn, which is when they are tried again:
+	// a package holding everything else is otherwise passed over without anything
+	// being asked about it.
+	SameFailuresRetried string `json:"same_failures_retried,omitempty"`
 	// Template says aqua-registry-g2 serves the package as a template, which its
 	// definition declares: no version is generated for it, so a run leaves it out of
 	// the order and nothing counts it as a package whose history is still to be walked.
 	Template bool `json:"template,omitempty"`
+}
+
+// SameFailure is how a version's attempt failed, and what it failed under.
+type SameFailure struct {
+	// Reason is the failure, as the log and the run's summary said it.
+	Reason string `json:"reason"`
+	// Definition fingerprints the package's definition, Aqua is the version of the aqua
+	// module ar2 was built with, and AR2 is the ar2 that ran. A change to any of them
+	// can make the version generate, so the version is tried again.
+	Definition string `json:"definition,omitempty"`
+	Aqua       string `json:"aqua,omitempty"`
+	AR2        string `json:"ar2,omitempty"`
 }
 
 // Fingerprint reduces a sweep's versions to something worth storing for every

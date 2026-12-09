@@ -22,10 +22,10 @@ func TestTodo_named(t *testing.T) {
 	}
 	c := New(ghClient(t), nil, nil, &fakeRegistry{}, failingAutoMerger{}, nil, nil)
 	inFlight := map[string]struct{}{}
-	if todo, _ := c.todo(discardLogger(), newCandidate(), inFlight, nil, swept, now, false); todo != workNone {
+	if todo, _ := c.todo(discardLogger(), newCandidate(), inFlight, nil, swept, now, false, ""); todo != workNone {
 		t.Errorf("got %v for a package with nothing new, want nothing", todo)
 	}
-	if todo, _ := c.todo(discardLogger(), newCandidate(), inFlight, nil, swept, now, true); todo != workDeep {
+	if todo, _ := c.todo(discardLogger(), newCandidate(), inFlight, nil, swept, now, true, ""); todo != workDeep {
 		t.Errorf("got %v for a package asked for by name, want its history walked", todo)
 	}
 }

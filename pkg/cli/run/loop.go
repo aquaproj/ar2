@@ -63,6 +63,7 @@ func loop(ctx context.Context, logger *slogutil.Logger, gh *gogithub.Client, htt
 		PkgInfos:    pkgInfos,
 		RegistryRef: args.RegistryRef,
 		BaseBranch:  args.BaseBranch,
+		AR2Version:  args.Version,
 	})
 	if err != nil {
 		return fmt.Errorf("generate registry.json: %w", err)

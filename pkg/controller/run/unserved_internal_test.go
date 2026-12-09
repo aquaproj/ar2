@@ -39,7 +39,7 @@ func TestSettled(t *testing.T) {
 	}
 	pkg := &state.Package{EmptyReleases: []string{"v1.14.3"}}
 	versions := []string{"v1.21.2", "v1.14.4", "v1.14.3", "v1.14.2", "v0.9.0"}
-	got := settled(slog.New(slog.DiscardHandler), &definition{config: cfg}, pkg, versions,
+	got := settled(slog.New(slog.DiscardHandler), &definition{config: cfg}, pkg, "", versions,
 		map[string]struct{}{"v1.14.2": {}})
 	want := map[string]struct{}{
 		"v1.21.2": {}, // error_message
@@ -55,7 +55,7 @@ func TestSettled(t *testing.T) {
 // Without a definition there is nothing to read, and every version is generated to find out.
 func TestSettled_noDefinition(t *testing.T) {
 	t.Parallel()
-	got := settled(slog.New(slog.DiscardHandler), &definition{}, &state.Package{}, []string{"v1.0.0"}, nil)
+	got := settled(slog.New(slog.DiscardHandler), &definition{}, &state.Package{}, "", []string{"v1.0.0"}, nil)
 	if len(got) != 0 {
 		t.Errorf("got %v, want nothing settled", got)
 	}
@@ -122,11 +122,11 @@ func TestSettled_tie(t *testing.T) {
 	pkg := &state.Package{}
 	tied(pkg, def, "v1.14.4")
 	logger := slog.New(slog.DiscardHandler)
-	if _, ok := settled(logger, def, pkg, []string{"v1.14.4"}, nil)["v1.14.4"]; !ok {
+	if _, ok := settled(logger, def, pkg, "", []string{"v1.14.4"}, nil)["v1.14.4"]; !ok {
 		t.Error("a version that tied under the same definition is tried again")
 	}
 	cfg.AllAssetsFilter = `not (Asset contains "bazel")`
-	if _, ok := settled(logger, def, pkg, []string{"v1.14.4"}, nil)["v1.14.4"]; ok {
+	if _, ok := settled(logger, def, pkg, "", []string{"v1.14.4"}, nil)["v1.14.4"]; ok {
 		t.Error("a version that tied under another definition isn't tried again")
 	}
 }
@@ -143,7 +143,7 @@ func TestSettled_tieUnderAnotherAqua(t *testing.T) {
 	// What a tie recorded before the aqua version was part of it looks like.
 	pkg := &state.Package{Ties: map[string]string{"v1.14.4": def.fingerprint()}}
 	logger := slog.New(slog.DiscardHandler)
-	if _, ok := settled(logger, def, pkg, []string{"v1.14.4"}, nil)["v1.14.4"]; ok && selectorVersion() != "" {
+	if _, ok := settled(logger, def, pkg, "", []string{"v1.14.4"}, nil)["v1.14.4"]; ok && selectorVersion() != "" {
 		t.Error("a version that tied under another aqua isn't tried again")
 	}
 }

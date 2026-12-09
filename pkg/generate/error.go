@@ -57,3 +57,10 @@ type UnsettledReleaseError struct {
 func (e *UnsettledReleaseError) Error() string {
 	return "the release's assets changed less than " + e.Settle.String() + " ago, at " + e.LastUpload.UTC().Format(time.RFC3339)
 }
+
+// NoAsset says the release holds assets and none of them is for any environment: a release
+// of an SBOM, of deb and rpm packages, or of the source alone. The same release read under
+// the same definition picks nothing again.
+func NoAsset(err error) bool {
+	return errors.Is(err, errNoAsset)
+}

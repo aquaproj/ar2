@@ -21,28 +21,36 @@ const emptyReleaseSettles = 24 * time.Hour
 // settled is the versions there is nothing to do for: the ones the registry holds, and
 // the ones it never will. A version the definition says has no asset, or says to use
 // another package for, is one of the latter, and so is one whose release turned out to
-// hold no asset at all.
+// hold no asset at all, and one that failed in a way it fails every time under the
+// definition, aqua and ar2 as they are (see sameFailureReason).
 //
 // They are passed over without costing the turn anything, and the package counts as
 // caught up once only they are left. Trying them instead spent a turn of every run on
 // each: cert-manager/cert-manager/cmctl's newest releases are the ones its definition
 // sends to cert-manager/cmctl, and it never got past them.
-func settled(logger *slog.Logger, def *definition, pkg *state.Package, versions []string, existing map[string]struct{}) map[string]struct{} {
+func settled(logger *slog.Logger, def *definition, pkg *state.Package, ar2 string, versions []string, existing map[string]struct{}) map[string]struct{} {
 	out := make(map[string]struct{}, len(existing))
 	maps.Copy(out, existing)
 	for _, v := range versions {
 		if _, ok := out[v]; ok {
 			continue
 		}
-		if settledVersion(logger, def, pkg, v) {
+		if settledVersion(logger, def, pkg, ar2, v) {
 			out[v] = struct{}{}
 		}
 	}
 	return out
 }
 
-// settledVersion says whether the registry will never hold the version: see settled.
-func settledVersion(logger *slog.Logger, def *definition, pkg *state.Package, v string) bool {
+// settledVersion says whether the registry will never hold the version: see settled. ar2 is
+// the ar2 that is running, which a version that failed the same way is held to.
+func settledVersion(logger *slog.Logger, def *definition, pkg *state.Package, ar2, v string) bool {
+	return settledOtherwise(logger, def, pkg, v) || sameFailureUnder(pkg, def, ar2, v)
+}
+
+// settledOtherwise is settledVersion but for a recorded failure, which is what says a record
+// is no longer needed: see retriedSameFailures.
+func settledOtherwise(logger *slog.Logger, def *definition, pkg *state.Package, v string) bool {
 	return slices.Contains(pkg.EmptyReleases, v) || unserved(logger, def, v) || tiedUnder(pkg, def, v)
 }
 
