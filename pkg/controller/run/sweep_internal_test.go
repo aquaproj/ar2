@@ -108,6 +108,9 @@ func TestRecord_complete(t *testing.T) {
 	if pkg.HistoryHeld {
 		t.Error("a walk to the end with a version missing held the history")
 	}
+	if pkg.Versions != "" {
+		t.Error("a walk recorded what the sweep found with the newest version missing")
+	}
 
 	// v2.0.0 was missing when the walk read it, and the turn opened its pull request.
 	pkg = &state.Package{}

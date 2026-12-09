@@ -251,8 +251,10 @@ func needsDeep(pkg *state.Package, swept []string, now time.Time) bool {
 // until something changes.
 //
 // What is fingerprinted on a walk is what the sweep found, when it found anything, since
-// that is what the next run compares it with. A turn for what the sweep found records it
-// itself: see recordFound.
+// that is what the next run compares it with -- once the package holds all of it. A newest
+// version left untried, a release whose assets are still being uploaded, is left for the
+// front of the next run rather than the walk a lap later. A turn for what the sweep found
+// records it itself: see recordFound.
 //
 // A walk that read to the end holds the history once nothing it read is missing, counting
 // what the turn opened pull requests for: judged before generating, a package whose last
@@ -266,8 +268,10 @@ func record(pkg *state.Package, swept, sweptVersions, versions []string, held fu
 	if todo != workDeep {
 		return
 	}
-	pkg.Versions = state.Fingerprint(versions)
-	if swept != nil {
+	switch {
+	case swept == nil:
+		pkg.Versions = state.Fingerprint(versions)
+	case pkg.CaughtUp:
 		pkg.Versions = state.Fingerprint(swept)
 	}
 	pkg.HistoryHeld = end && !slices.ContainsFunc(versions, func(v string) bool { return !held(v) })
