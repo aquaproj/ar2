@@ -1,6 +1,6 @@
 module github.com/aquaproj/ar2
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/aquaproj/aqua/v2 v2.67.0-lock.0.0.20261209035415-9f96ff7f1606
