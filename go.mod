@@ -22,7 +22,7 @@ require (
 	golang.org/x/oauth2 v0.38.0
 	golang.org/x/sync v0.25.0
 	gopkg.in/yaml.v3 v3.0.1
-	oras.land/oras-go/v2 v2.7.0
+	oras.land/oras-go/v2 v2.7.1
 )
 
 require (
