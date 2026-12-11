@@ -264,6 +264,19 @@ func assetPackage(pkgName, version string, asset *generate.Asset) *config.Packag
 	}
 }
 
+// attestedIn is the repository the artifact's attestation is in: the one the entry names,
+// and otherwise the package's own. aqua passes the same to gh attestation verify -R.
+//
+// A repository that was renamed keeps the attestations of the releases built before the
+// rename under its former name: github/gh-actions-lock's v0.0.9 and older were built as
+// github/gh-actions-pin, and say so.
+func attestedIn(asset *generate.Asset, gaa *aquaregistry.GitHubArtifactAttestations) string {
+	if gaa != nil && gaa.Repository != "" {
+		return gaa.Repository
+	}
+	return asset.RepoOwner + "/" + asset.RepoName
+}
+
 // attestation checks the artifact's attestation against what the entry says, and records
 // on the entry what the attestation's certificate says about the run that built it: the
 // workflow that signed when the definition doesn't name it, the ref and the commit it
@@ -274,9 +287,8 @@ func assetPackage(pkgName, version string, asset *generate.Asset) *config.Packag
 // file nobody has checked. An entry that already says these is held to them, which is how
 // the registry's own check of a generated file verifies it.
 func (v *Verifier) attestation(ctx context.Context, logger *slog.Logger, asset *generate.Asset, path string) error {
-	repo := asset.RepoOwner + "/" + asset.RepoName
 	gaa := asset.GitHubArtifactAttestations
-	cert, err := v.verifyAttestation(ctx, repo, path, gaa)
+	cert, err := v.verifyAttestation(ctx, attestedIn(asset, gaa), path, gaa)
 	if err != nil {
 		if v.dropUnattested && notAttested(err) {
 			logger.Warn("the release isn't attested, so the entry doesn't say it is",
