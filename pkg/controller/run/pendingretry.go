@@ -186,6 +186,9 @@ type tried struct {
 	// githubRelease says the asset is a GitHub release's, which is only tried once its
 	// assets have settled.
 	githubRelease bool
+	// order is the order generating the version now gives its entries, which says where the
+	// entry goes among those of the file. Every environment tried in one go shares it.
+	order *genOrder
 }
 
 // reason is what the try came to, in a line.
@@ -435,7 +438,7 @@ func withAdded(base *aquag2.Registry, got []string, tampered map[string]string, 
 	reg.Assets = slices.Clone(base.Assets)
 	gone := map[string]struct{}{}
 	for _, key := range got {
-		reg.Assets = insertEntry(reg.Assets, results[key].entry)
+		reg.Assets = insertEntry(reg.Assets, results[key].entry, results[key].order)
 		gone[key] = struct{}{}
 	}
 	for key := range tampered {
@@ -453,15 +456,97 @@ func withAdded(base *aquag2.Registry, got []string, tampered map[string]string, 
 	return &reg
 }
 
-// insertEntry puts the entry where generating the version would have: ordered by os, arch and
-// libc, the way the assets of a release are selected. The entries already there keep their
-// order, so the file is theirs plus one.
-func insertEntry(assets []*generate.Asset, entry *generate.Asset) []*generate.Asset {
-	i := slices.IndexFunc(assets, func(a *generate.Asset) bool { return compareEntries(a, entry) > 0 })
-	if i < 0 {
+// insertEntry puts the entry where generating the version would have: right after the last
+// entry of the file that the generation order puts before it, or, when none does, before the
+// first one the order knows. The entries already there keep their order, so the file is theirs
+// plus one.
+//
+// Going by the last entry before it rather than the first one after it is what keeps an entry
+// ranked too late from moving it: a file's emulated arm64 entry whose environment has since
+// got a native build reads as one emulate put at the end, which it can't be told apart from.
+//
+// Without an order, or with one that doesn't know the entry, it goes by os, arch and libc, the
+// way the assets of a release are selected.
+func insertEntry(assets []*generate.Asset, entry *generate.Asset, order *genOrder) []*generate.Asset {
+	rank, ok := order.rank(entry)
+	if !ok {
+		i := slices.IndexFunc(assets, func(a *generate.Asset) bool { return compareEntries(a, entry) > 0 })
+		if i < 0 {
+			return append(assets, entry)
+		}
+		return slices.Insert(assets, i, entry)
+	}
+	at, first := -1, -1
+	for i, a := range assets {
+		r, ok := order.rank(a)
+		if !ok {
+			continue
+		}
+		if first < 0 {
+			first = i
+		}
+		if r < rank {
+			at = i + 1
+		}
+	}
+	switch {
+	case at >= 0:
+		return slices.Insert(assets, at, entry)
+	case first >= 0:
+		return slices.Insert(assets, first, entry)
+	default:
 		return append(assets, entry)
 	}
-	return slices.Insert(assets, i, entry)
+}
+
+// genOrder is the order generating a version gives its entries: the order the generation
+// makes them in, and after them the arm64 entries emulate gives the amd64 build because the
+// arm64 one is 32-bit ARM.
+type genOrder struct {
+	// index is each generated entry's place, by assetKey.
+	index map[string]int
+	// emulated says the generated entry is itself one an arm64 machine runs through
+	// emulation, which stays where the generation put it.
+	emulated map[string]bool
+	// generated is how many entries the generation made: the places after it are emulate's.
+	generated int
+}
+
+// newGenOrder is the order of the entries generating the version gave, before they were
+// completed.
+func newGenOrder(assets []*generate.Asset) *genOrder {
+	o := &genOrder{index: make(map[string]int, len(assets)), emulated: map[string]bool{}, generated: len(assets)}
+	for i, a := range assets {
+		key := assetKey(a)
+		if _, ok := o.index[key]; ok {
+			continue
+		}
+		o.index[key] = i
+		o.emulated[key] = isEmulated(a)
+	}
+	return o
+}
+
+// rank is where the entry comes in the order, and whether the order knows its environment.
+// An emulated entry whose generated one isn't is one emulate made, which comes after every
+// generated entry.
+func (o *genOrder) rank(a *generate.Asset) (int, bool) {
+	if o == nil {
+		return 0, false
+	}
+	key := assetKey(a)
+	i, ok := o.index[key]
+	if !ok {
+		return 0, false
+	}
+	if isEmulated(a) && !o.emulated[key] {
+		return o.generated + i, true
+	}
+	return i, true
+}
+
+func isEmulated(a *generate.Asset) bool {
+	return a.Rosetta2 || a.WindowsARMEmulation
 }
 
 func compareEntries(a, b *generate.Asset) int {
@@ -524,6 +609,7 @@ func (c *Controller) tryEnvironments(ctx context.Context, logger *slog.Logger, i
 		return nil, fmt.Errorf("generate registry.json: %w", err)
 	}
 	generate.OwnSigning(generated.Registry)
+	order := newGenOrder(generated.Registry.Assets)
 	olderFiles := map[string]*aquag2.Registry{}
 	out := make(map[string]*tried, len(envs))
 	for _, env := range envs {
@@ -537,6 +623,7 @@ func (c *Controller) tryEnvironments(ctx context.Context, logger *slog.Logger, i
 		if t.entry != nil {
 			t.review = append(t.review, c.reviewEntry(ctx, logger, pkgName, env, version, published, t.entry, olderFiles)...)
 		}
+		t.order = order
 		out[key] = t
 	}
 	return out, nil

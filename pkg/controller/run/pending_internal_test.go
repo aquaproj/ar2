@@ -525,24 +525,160 @@ func addLinux(t *testing.T, review []string) (*fakeRegistry, *recordingAutoMerge
 	return reg, merger, file, reg.committed[0].Content
 }
 
-// insertEntry puts the entry where the selection would have, between the entries already
-// there, which keep their order.
+// Without a generation order, insertEntry puts the entry where the selection would have,
+// between the entries already there, which keep their order.
 func TestInsertEntry(t *testing.T) {
 	t.Parallel()
 	assets := []*generate.Asset{
 		{OS: "darwin", Arch: "amd64"},
 		{OS: "linux", Arch: "amd64", Variants: map[string]string{"libc": "musl"}},
 	}
-	got := insertEntry(append([]*generate.Asset(nil), assets...), &generate.Asset{OS: "darwin", Arch: "arm64"})
-	got = insertEntry(got, &generate.Asset{OS: "linux", Arch: "amd64", Variants: map[string]string{"libc": "glibc"}})
-	got = insertEntry(got, &generate.Asset{OS: "windows", Arch: "amd64"})
+	got := insertEntry(append([]*generate.Asset(nil), assets...), &generate.Asset{OS: "darwin", Arch: "arm64"}, nil)
+	got = insertEntry(got, &generate.Asset{OS: "linux", Arch: "amd64", Variants: map[string]string{"libc": "glibc"}}, nil)
+	got = insertEntry(got, &generate.Asset{OS: "windows", Arch: "amd64"}, nil)
 	want := []string{"darwin/amd64", "darwin/arm64", "linux/amd64/libc=glibc", "linux/amd64/libc=musl", "windows/amd64"}
-	keys := make([]string, len(got))
-	for i, a := range got {
-		keys[i] = assetKey(a)
-	}
-	if !cmp.Equal(keys, want) {
+	if keys := assetKeys(got); !cmp.Equal(keys, want) {
 		t.Errorf("got %v", keys)
+	}
+}
+
+// entryOf is an entry for os/arch, "+rosetta2" or "+emulation" marking one an arm64 machine
+// runs through emulation, and "/libc=x" giving its libc.
+func entryOf(spec string) *generate.Asset {
+	spec, emulation := strings.CutSuffix(spec, "+emulation")
+	spec, rosetta2 := strings.CutSuffix(spec, "+rosetta2")
+	parts := strings.Split(spec, "/")
+	a := &generate.Asset{OS: parts[0], Arch: parts[1], Rosetta2: rosetta2, WindowsARMEmulation: emulation}
+	if len(parts) == 3 {
+		_, libc, _ := strings.Cut(parts[2], "=")
+		a.Variants = map[string]string{"libc": libc}
+	}
+	return a
+}
+
+func entriesOf(specs ...string) []*generate.Asset {
+	out := make([]*generate.Asset, len(specs))
+	for i, s := range specs {
+		out[i] = entryOf(s)
+	}
+	return out
+}
+
+func assetKeys(assets []*generate.Asset) []string {
+	keys := make([]string, len(assets))
+	for i, a := range assets {
+		keys[i] = assetKey(a)
+		if isEmulated(a) {
+			keys[i] += "+emulated"
+		}
+	}
+	return keys
+}
+
+// An entry tried again goes where generating the version would put it, which isn't always
+// where os, arch and libc put it, and the entries already there keep their order.
+func TestInsertEntry_generationOrder(t *testing.T) {
+	t.Parallel()
+	for name, tc := range generationOrderCases() {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			order := newGenOrder(entriesOf(tc.generated...))
+			got := entriesOf(tc.file...)
+			for _, add := range tc.add {
+				got = insertEntry(got, entryOf(add), order)
+			}
+			if keys := assetKeys(got); !cmp.Equal(keys, tc.want) {
+				t.Errorf("got %v, want %v", keys, tc.want)
+			}
+		})
+	}
+}
+
+// generationOrderCase is a file, the order generating its version gives, the entries tried
+// again that go into it, and the file they make.
+type generationOrderCase struct {
+	generated []string
+	file      []string
+	add       []string
+	want      []string
+}
+
+func generationOrderCases() map[string]generationOrderCase { //nolint:funlen // one case each
+	return map[string]generationOrderCase{
+		// A definition sending darwin/arm64 to the amd64 build, which the generation adds
+		// after the environments supported_envs names.
+		"before the emulated entry a definition adds": {
+			generated: []string{"darwin/amd64", "linux/amd64", "linux/arm64", "darwin/arm64+rosetta2"},
+			file:      []string{"darwin/amd64", "linux/amd64", "darwin/arm64+rosetta2"},
+			add:       []string{"linux/arm64"},
+			want:      []string{"darwin/amd64", "linux/amd64", "linux/arm64", "darwin/arm64+emulated"},
+		},
+		// supported_envs naming linux before darwin.
+		"in the order of supported_envs": {
+			generated: []string{"linux/amd64", "linux/arm64", "darwin/amd64", "darwin/arm64"},
+			file:      []string{"linux/amd64", "darwin/amd64", "darwin/arm64"},
+			add:       []string{"linux/arm64"},
+			want:      []string{"linux/amd64", "linux/arm64", "darwin/amd64", "darwin/arm64"},
+		},
+		// An asset rule's entry, which the generation appends after the sorted ones.
+		"before an asset rule's entry": {
+			generated: []string{"darwin/amd64", "linux/amd64", "linux/arm64", "windows/amd64"},
+			file:      []string{"darwin/amd64", "linux/amd64", "windows/amd64"},
+			add:       []string{"linux/arm64"},
+			want:      []string{"darwin/amd64", "linux/amd64", "linux/arm64", "windows/amd64"},
+		},
+		// windows/arm64's build turned out to be 32-bit ARM, so emulate gave it the amd64
+		// build at the end; a native linux/arm64 goes before it.
+		"before an entry emulate made": {
+			generated: []string{"darwin/amd64", "darwin/arm64", "linux/amd64", "linux/arm64", "windows/amd64", "windows/arm64"},
+			file:      []string{"darwin/amd64", "darwin/arm64", "linux/amd64", "windows/amd64", "windows/arm64+emulation"},
+			add:       []string{"linux/arm64"},
+			want:      []string{"darwin/amd64", "darwin/arm64", "linux/amd64", "linux/arm64", "windows/amd64", "windows/arm64+emulated"},
+		},
+		// The entry tried again is one emulate made: after every generated one.
+		"an entry emulate made goes last": {
+			generated: []string{"darwin/amd64", "darwin/arm64", "linux/amd64", "windows/amd64"},
+			file:      []string{"darwin/amd64", "linux/amd64", "windows/amd64"},
+			add:       []string{"darwin/arm64+rosetta2"},
+			want:      []string{"darwin/amd64", "linux/amd64", "windows/amd64", "darwin/arm64+emulated"},
+		},
+		// Several at once, an emulated one with a native one, each where the order puts it.
+		"several at once": {
+			generated: []string{"darwin/amd64", "darwin/arm64", "linux/amd64", "linux/arm64", "windows/amd64", "windows/arm64"},
+			file:      []string{"linux/amd64", "windows/amd64"},
+			add:       []string{"windows/arm64+emulation", "linux/arm64", "darwin/amd64", "darwin/arm64"},
+			want:      []string{"darwin/amd64", "darwin/arm64", "linux/amd64", "linux/arm64", "windows/amd64", "windows/arm64+emulated"},
+		},
+		// The libc variants of an os and arch in the order the definition's overrides give them.
+		"variants in the generated order": {
+			generated: []string{"linux/amd64/libc=musl", "linux/amd64/libc=glibc", "linux/arm64"},
+			file:      []string{"linux/amd64/libc=musl", "linux/arm64"},
+			add:       []string{"linux/amd64/libc=glibc"},
+			want:      []string{"linux/amd64/libc=musl", "linux/amd64/libc=glibc", "linux/arm64"},
+		},
+		// An entry the generation no longer makes is passed over.
+		"an entry the generation doesn't make": {
+			generated: []string{"darwin/amd64", "linux/amd64", "linux/arm64"},
+			file:      []string{"darwin/amd64", "linux/amd64", "freebsd/amd64"},
+			add:       []string{"linux/arm64"},
+			want:      []string{"darwin/amd64", "linux/amd64", "linux/arm64", "freebsd/amd64"},
+		},
+		// Nothing the order puts before it: before the first entry it knows.
+		"first": {
+			generated: []string{"darwin/amd64", "linux/amd64"},
+			file:      []string{"freebsd/amd64", "linux/amd64"},
+			add:       []string{"darwin/amd64"},
+			want:      []string{"freebsd/amd64", "darwin/amd64", "linux/amd64"},
+		},
+		// darwin/arm64 was given the amd64 build through Rosetta 2 when the version was
+		// published, and has a native build now. Its entry reads as one emulate made, ranked
+		// last, which doesn't move linux/arm64.
+		"an emulated entry that has a native build now": {
+			generated: []string{"darwin/amd64", "darwin/arm64", "linux/amd64", "linux/arm64"},
+			file:      []string{"darwin/amd64", "darwin/arm64+rosetta2", "linux/amd64"},
+			add:       []string{"linux/arm64"},
+			want:      []string{"darwin/amd64", "darwin/arm64+emulated", "linux/amd64", "linux/arm64"},
+		},
 	}
 }
 
