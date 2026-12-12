@@ -18,8 +18,6 @@ type starFetcher struct {
 
 func (starFetcher) EnableAutoMerge(_ context.Context, _ string) error { return nil }
 
-func (starFetcher) DisableAutoMerge(_ context.Context, _ string) error { return nil }
-
 func (f starFetcher) GetStars(_ context.Context, repos []github.Repo) (map[string]int, map[string]string, error) {
 	stars := map[string]int{}
 	reasons := map[string]string{}

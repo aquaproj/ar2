@@ -451,17 +451,11 @@ func TestSortTries(t *testing.T) {
 
 // recordingAutoMerger remembers what it turned auto-merge on for.
 type recordingAutoMerger struct {
-	ids      []string
-	disabled []string
+	ids []string
 }
 
 func (m *recordingAutoMerger) EnableAutoMerge(_ context.Context, id string) error {
 	m.ids = append(m.ids, id)
-	return nil
-}
-
-func (m *recordingAutoMerger) DisableAutoMerge(_ context.Context, id string) error {
-	m.disabled = append(m.disabled, id)
 	return nil
 }
 
@@ -626,15 +620,25 @@ func TestRetryVersion_expiryNotSaid(t *testing.T) {
 	}
 }
 
-// While the version's pull request adding environments is open, a retry starts from the file on
-// its branch, adds to that pull request, and leaves it for review when what it adds needs a
-// look: auto-merge goes off.
-func TestRetry_openPullRequest(t *testing.T) {
-	t.Parallel()
+// openRetry is a version waiting for linux/amd64 and windows/amd64 whose pull request adding
+// linux/amd64 is open, as pull request 7, and a retry that finds windows/amd64 with an entry
+// that needs a look.
+type openRetry struct {
+	c      *Controller
+	reg    *fakeRegistry
+	merger *recordingAutoMerger
+	s      *state.State
+	r      *runState
+	branch string
+	asked  []*aquag2.PendingEnvironment
+}
+
+func newOpenRetry(t *testing.T) *openRetry {
+	t.Helper()
 	file := publishedWaiting(t, "2026-12-13T23:42:00Z")
 	path := g2.PackageDir(fakeID) + "/" + file.path
-	reg := &fakeRegistry{files: map[string]string{"main:" + path: file.raw}}
-	branch, _ := reg.PendingHeadBranch("a/b", "v1.1.0")
+	o := &openRetry{reg: &fakeRegistry{files: map[string]string{"main:" + path: file.raw}}, merger: &recordingAutoMerger{}}
+	o.branch, _ = o.reg.PendingHeadBranch("a/b", "v1.1.0")
 	onBranch := withAdded(file.reg, []string{"linux/amd64"}, nil, map[string]*tried{
 		"linux/amd64": {entry: &generate.Asset{OS: "linux", Arch: "amd64", Type: "http", URL: "https://example.com/b-linux-amd64.tar.gz"}},
 	})
@@ -642,34 +646,70 @@ func TestRetry_openPullRequest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reg.files[branch+":"+path] = content
-	reg.open = map[string]*gogithub.PullRequest{branch: {Number: new(7), NodeID: new("pr7")}}
-	merger := &recordingAutoMerger{}
-	c := New(ghClient(t), nil, nil, reg, failingAutoMerger{}, nil, nil)
-	c.UseAutoMerger(merger)
-	var asked []*aquag2.PendingEnvironment
-	c.try = func(_ context.Context, _ *slog.Logger, _ *Input, _, _ string, _ *aquag2.Registry, envs []*aquag2.PendingEnvironment, _ time.Duration) (map[string]*tried, error) {
-		asked = envs
+	o.reg.files[o.branch+":"+path] = content
+	o.reg.open = map[string]*gogithub.PullRequest{o.branch: {Number: new(7), NodeID: new("pr7")}}
+	o.c = New(ghClient(t), nil, nil, o.reg, failingAutoMerger{}, nil, nil)
+	o.c.UseAutoMerger(o.merger)
+	o.c.try = func(_ context.Context, _ *slog.Logger, _ *Input, _, _ string, _ *aquag2.Registry, envs []*aquag2.PendingEnvironment, _ time.Duration) (map[string]*tried, error) {
+		o.asked = envs
 		return map[string]*tried{"windows/amd64": {
 			entry:  &generate.Asset{OS: "windows", Arch: "amd64", Type: "http", URL: "https://example.com/other-windows-amd64.zip"},
 			review: []string{"its asset is named unlike the version's other assets"},
 		}}, nil
 	}
-	s := indexedState()
-	s.Wait("a/b", "v1.1.0", genTime.Add(time.Hour))
-	r := &runState{logger: discardLogger(), input: &Input{State: s}, now: genTime, inFlight: map[string]struct{}{branch: {}}}
-	c.retryVersion(t.Context(), r, "a/b", "v1.1.0", s.Pending["a/b"]["v1.1.0"])
-	if len(asked) != 1 || pendingKey(asked[0]) != "windows/amd64" {
-		t.Errorf("tried %+v, not only what the branch still waits for", asked)
+	o.s = indexedState()
+	o.s.Wait("a/b", "v1.1.0", genTime.Add(time.Hour))
+	o.r = &runState{logger: discardLogger(), input: &Input{State: o.s}, now: genTime, inFlight: map[string]struct{}{o.branch: {}}}
+	return o
+}
+
+func (o *openRetry) run(t *testing.T) {
+	t.Helper()
+	o.c.retryVersion(t.Context(), o.r, "a/b", "v1.1.0", o.s.Pending["a/b"]["v1.1.0"])
+}
+
+// While the version's pull request adding environments is open, a retry starts from the file on
+// its branch and adds to it. What needs a look isn't pushed to a pull request that may merge
+// itself: that one is closed first, and the branch opened again for review, saying everything
+// it adds.
+func TestRetry_openPullRequest(t *testing.T) {
+	t.Parallel()
+	o := newOpenRetry(t)
+	o.run(t)
+	if len(o.asked) != 1 || pendingKey(o.asked[0]) != "windows/amd64" {
+		t.Errorf("tried %+v, not only what the branch still waits for", o.asked)
 	}
-	if reg.created != 0 || reg.commitBranch != branch {
-		t.Fatalf("%d pull requests opened, committed to %q", reg.created, reg.commitBranch)
+	reg := o.reg
+	if reg.commitBranch != o.branch || !cmp.Equal(reg.closed, []int{7}) || reg.created != 1 || reg.fromBranch != o.branch {
+		t.Fatalf("committed to %q, closed %v, opened %d from %q", reg.commitBranch, reg.closed, reg.created, reg.fromBranch)
 	}
 	if committed := reg.committed[0].Content; !containsAll(committed, "b-linux-amd64", "other-windows-amd64") || strings.Contains(committed, `"pending"`) {
 		t.Errorf("the file:\n%s", committed)
 	}
-	if !cmp.Equal(reg.labels, []string{g2.NeedsReviewLabel}) || !cmp.Equal(merger.disabled, []string{"pr7"}) {
-		t.Errorf("labels %v, auto-merge turned off for %v", reg.labels, merger.disabled)
+	o.leftForReview(t)
+}
+
+// leftForReview checks the pull request opened again says everything the branch adds, is left
+// for review, and doesn't merge itself.
+func (o *openRetry) leftForReview(t *testing.T) {
+	t.Helper()
+	if !containsAll(o.reg.body, "- linux/amd64\n", "- windows/amd64\n", "Auto-merge is off.") {
+		t.Errorf("the description:\n%s", o.reg.body)
+	}
+	if !cmp.Equal(o.reg.labels, []string{g2.NeedsReviewLabel}) || len(o.merger.ids) != 0 {
+		t.Errorf("labels %v, auto-merge %v", o.reg.labels, o.merger.ids)
+	}
+}
+
+// A pull request adding environments that is already left for review takes what needs a look
+// as it is.
+func TestRetry_openForReview(t *testing.T) {
+	t.Parallel()
+	o := newOpenRetry(t)
+	o.reg.open[o.branch].Labels = []*gogithub.Label{{Name: g2.NeedsReviewLabel}}
+	o.run(t)
+	if len(o.reg.committed) != 1 || len(o.reg.closed) != 0 || o.reg.created != 0 {
+		t.Errorf("committed %d, closed %v, opened %d", len(o.reg.committed), o.reg.closed, o.reg.created)
 	}
 }
 

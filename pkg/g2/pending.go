@@ -45,6 +45,15 @@ func (c *Client) PullRequestFrom(ctx context.Context, branch string) (*gogithub.
 	return c.pullRequestFrom(ctx, branch)
 }
 
+// ClosePullRequest closes a pull request without merging it, leaving its branch.
+func (c *Client) ClosePullRequest(ctx context.Context, number int) error {
+	state := "closed"
+	if _, _, err := c.prGH.PullRequests.Edit(ctx, c.owner, c.repo, number, &gogithub.PullRequest{State: &state}); err != nil {
+		return fmt.Errorf("close pull request %d: %w", number, err)
+	}
+	return nil
+}
+
 // EditPullRequestBody replaces a pull request's description. It is the pull request client
 // that edits it, the one that opened it.
 func (c *Client) EditPullRequestBody(ctx context.Context, number int, body string) error {

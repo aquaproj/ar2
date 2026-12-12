@@ -45,6 +45,9 @@ type fakeRegistry struct {
 	// descriptions given them.
 	open   map[string]*gogithub.PullRequest
 	edited map[int]string
+	closed []int
+	// config is the package's definition.
+	config *aquag2.Config
 }
 
 func (f *fakeRegistry) AddedAt(_ context.Context, path string) (time.Time, error) {
@@ -53,6 +56,11 @@ func (f *fakeRegistry) AddedAt(_ context.Context, path string) (time.Time, error
 
 func (f *fakeRegistry) PullRequestFrom(_ context.Context, branch string) (*gogithub.PullRequest, error) {
 	return f.open[branch], nil
+}
+
+func (f *fakeRegistry) ClosePullRequest(_ context.Context, number int) error {
+	f.closed = append(f.closed, number)
+	return nil
 }
 
 func (f *fakeRegistry) EditPullRequestBody(_ context.Context, number int, body string) error {
@@ -116,7 +124,7 @@ func (f *fakeRegistry) RegistryConfig(_ context.Context, _ string) (*g2.Registry
 }
 
 func (f *fakeRegistry) Config(_ context.Context, _ string) (*aquag2.Config, error) {
-	return nil, nil //nolint:nilnil
+	return f.config, nil
 }
 
 // File is the file the test gave for the ref and path, and "" for any other.
@@ -184,10 +192,6 @@ type failingAutoMerger struct{}
 
 func (failingAutoMerger) EnableAutoMerge(_ context.Context, _ string) error {
 	return errors.New("auto-merge is not allowed for this repository")
-}
-
-func (failingAutoMerger) DisableAutoMerge(_ context.Context, _ string) error {
-	return nil
 }
 
 func (failingAutoMerger) GetStars(_ context.Context, _ []github.Repo) (map[string]int, map[string]string, error) {
@@ -447,10 +451,6 @@ func TestPartition(t *testing.T) {
 
 // countingAutoMerger records that it was the one asked.
 type countingAutoMerger struct{ calls int }
-
-func (c *countingAutoMerger) DisableAutoMerge(_ context.Context, _ string) error {
-	return nil
-}
 
 func (c *countingAutoMerger) EnableAutoMerge(_ context.Context, _ string) error {
 	c.calls++

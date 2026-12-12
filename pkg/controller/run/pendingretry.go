@@ -19,6 +19,7 @@ import (
 	"github.com/aquaproj/ar2/pkg/sign"
 	"github.com/aquaproj/ar2/pkg/state"
 	"github.com/aquaproj/ar2/pkg/verify"
+	gogithub "github.com/google/go-github/v93/github"
 )
 
 // retryEvery is how long a version's environments are left before they are tried again.
@@ -317,6 +318,9 @@ func (c *Controller) addEnvironments(ctx context.Context, r *runState, logger *s
 	if content == a.base.raw {
 		return
 	}
+	if !c.holdOpen(ctx, logger, a, reg) {
+		return
+	}
 	parent, err := c.g2.BranchSHA(ctx, g2.DefaultBranch)
 	if err != nil {
 		logger.Warn("failed to read the default branch", "error", err.Error())
@@ -334,7 +338,6 @@ func (c *Controller) addEnvironments(ctx context.Context, r *runState, logger *s
 	if a.open {
 		logger.Info("added environments to the pull request open for them", "branch", a.branch,
 			"added", strings.Join(a.got, ", "))
-		c.reviewOpen(ctx, logger, a)
 		return
 	}
 	c.openAdded(ctx, r, logger, version, title, a)
@@ -362,29 +365,68 @@ func (c *Controller) openAdded(ctx context.Context, r *runState, logger *slog.Lo
 	}
 }
 
-// reviewOf the pull request already open leaves it for review when something just added to
-// it has to be looked at. It may have been set to merge itself, so auto-merge goes off too.
-func (c *Controller) reviewOpen(ctx context.Context, logger *slog.Logger, a *added) {
-	if len(reviewOf(a)) == 0 {
-		return
+// holdOpen keeps an entry that has to be looked at from merging with the pull request already
+// open, which may be set to merge itself. Turning auto-merge off wouldn't hold: aqua-registry-g2
+// turns it back on for ar2's pull requests. So that pull request is closed before anything is
+// pushed to its branch, and opened again for review with everything the branch adds. One already
+// left for review takes it as it is. It says whether to go on.
+func (c *Controller) holdOpen(ctx context.Context, logger *slog.Logger, a *added, reg *aquag2.Registry) bool {
+	if !a.open || len(reviewOf(a)) == 0 {
+		return true
 	}
 	pr, err := c.g2.PullRequestFrom(ctx, a.branch)
-	if err != nil || pr == nil {
-		logger.Warn("failed to find the pull request to leave for review", "branch", a.branch)
-		return
+	if err != nil {
+		logger.Warn("failed to find the pull request adding environments", "branch", a.branch, "error", err.Error())
+		return false
 	}
-	c.g2.Label(ctx, logger, pr.GetNumber(), g2.NeedsReviewLabel)
-	if err := c.autoMerger().DisableAutoMerge(ctx, pr.GetNodeID()); err != nil {
-		logger.Warn("failed to turn auto-merge off for the pull request left for review",
-			"number", pr.GetNumber(), "error", err.Error())
+	if pr == nil {
+		a.open = false
+		a.got = addedSince(a.file.reg, reg, a.tampered)
+		return true
 	}
+	if slices.ContainsFunc(pr.Labels, func(l *gogithub.Label) bool { return l.Name == g2.NeedsReviewLabel }) {
+		return true
+	}
+	if err := c.g2.ClosePullRequest(ctx, pr.GetNumber()); err != nil {
+		logger.Warn("failed to close the pull request to open it again for review", "number", pr.GetNumber(), "error", err.Error())
+		return false
+	}
+	logger.Info("closed the pull request adding environments, to open it again for review", "number", pr.GetNumber())
+	a.open = false
+	a.got = addedSince(a.file.reg, reg, a.tampered)
+	return true
 }
 
-// reviewOf is why the entries a pull request adds have to be looked at, one line each.
+// addedSince is what the file adds to the published one: the environments the published one
+// waits for that the file no longer does, apart from those no longer waited for.
+func addedSince(published, reg *aquag2.Registry, tampered map[string]string) []string {
+	still := map[string]bool{}
+	if reg.Pending != nil {
+		for _, env := range reg.Pending.Environments {
+			still[pendingKey(env)] = true
+		}
+	}
+	var out []string
+	for _, env := range published.Pending.Environments {
+		key := pendingKey(env)
+		if _, ok := tampered[key]; !ok && !still[key] {
+			out = append(out, key)
+		}
+	}
+	return out
+}
+
+// reviewOf is why the entries a pull request adds have to be looked at, one line each. An entry
+// an earlier try put on the branch has no result here, and needed no look: a pull request whose
+// entry did is left for review, and holdOpen doesn't open it again.
 func reviewOf(a *added) []string {
 	var out []string
 	for _, key := range a.got {
-		for _, why := range a.results[key].review {
+		t, ok := a.results[key]
+		if !ok {
+			continue
+		}
+		for _, why := range t.review {
 			out = append(out, key+": "+why)
 		}
 	}

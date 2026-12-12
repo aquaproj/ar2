@@ -51,21 +51,3 @@ func (c *Client) EnableAutoMerge(ctx context.Context, pullRequestID string) erro
 func wentWrong(message string) bool {
 	return strings.HasPrefix(message, "Something went wrong")
 }
-
-// DisableAutoMerge turns auto-merge off for a pull request, which a pull request ar2 set to
-// merge itself needs once something it carries has to be looked at first.
-func (c *Client) DisableAutoMerge(ctx context.Context, pullRequestID string) error {
-	const mutation = `mutation($id: ID!) {
-  disablePullRequestAutoMerge(input: {pullRequestId: $id}) {
-    clientMutationId
-  }
-}`
-	result := &graphQLResponse{}
-	if err := c.post(ctx, mutation, map[string]any{"id": pullRequestID}, result); err != nil {
-		return err
-	}
-	if len(result.Errors) != 0 {
-		return fmt.Errorf("disable auto-merge: %s", result.Errors[0].Message)
-	}
-	return nil
-}

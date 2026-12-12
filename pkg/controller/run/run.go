@@ -161,6 +161,7 @@ type PullRequests interface {
 	// PullRequestFrom is the open pull request from a branch, or nil.
 	PullRequestFrom(ctx context.Context, branch string) (*gogithub.PullRequest, error)
 	EditPullRequestBody(ctx context.Context, number int, body string) error
+	ClosePullRequest(ctx context.Context, number int) error
 }
 
 // GraphQL is the part of GitHub's GraphQL API a run uses.
@@ -170,7 +171,6 @@ type PullRequests interface {
 // aqua-registry has gained since the state was built.
 type GraphQL interface {
 	EnableAutoMerge(ctx context.Context, pullRequestID string) error
-	DisableAutoMerge(ctx context.Context, pullRequestID string) error
 	GetStars(ctx context.Context, repos []github.Repo) (map[string]int, map[string]string, error)
 	FillForbiddenStars(ctx context.Context, stars map[string]int, reasons map[string]string)
 	// Versions, Tags and ReleasesOrTags are the sweep: they say what each package's
@@ -217,7 +217,6 @@ func coreRemaining(gh *gogithub.Client) func(context.Context) (int, error) {
 // AutoMerger turns a pull request over to its checks.
 type AutoMerger interface {
 	EnableAutoMerge(ctx context.Context, pullRequestID string) error
-	DisableAutoMerge(ctx context.Context, pullRequestID string) error
 }
 
 // UseAutoMerger says what turns auto-merge on, where the reading client does it otherwise.
