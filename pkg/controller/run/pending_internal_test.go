@@ -670,6 +670,21 @@ func generationOrderCases() map[string]generationOrderCase { //nolint:funlen // 
 			add:       []string{"darwin/amd64"},
 			want:      []string{"freebsd/amd64", "darwin/amd64", "linux/amd64"},
 		},
+		// The order knows none of the file's entries: at the end.
+		"none known": {
+			generated: []string{"linux/amd64"},
+			file:      []string{"freebsd/amd64", "netbsd/amd64"},
+			add:       []string{"linux/amd64"},
+			want:      []string{"freebsd/amd64", "netbsd/amd64", "linux/amd64"},
+		},
+		// An environment the generation made twice is where it made it first, the entry the
+		// retry picks.
+		"the first of an environment generated twice": {
+			generated: []string{"linux/amd64", "darwin/amd64", "linux/amd64"},
+			file:      []string{"darwin/amd64"},
+			add:       []string{"linux/amd64"},
+			want:      []string{"linux/amd64", "darwin/amd64"},
+		},
 		// darwin/arm64 was given the amd64 build through Rosetta 2 when the version was
 		// published, and has a native build now. Its entry reads as one emulate made, ranked
 		// last, which doesn't move linux/arm64.
@@ -679,6 +694,27 @@ func generationOrderCases() map[string]generationOrderCase { //nolint:funlen // 
 			add:       []string{"linux/arm64"},
 			want:      []string{"darwin/amd64", "darwin/arm64+emulated", "linux/amd64", "linux/arm64"},
 		},
+	}
+}
+
+// withAdded places each entry by the order of generating the version that came with it: here
+// before the entry Rosetta 2 runs, which the generation puts last and os, arch and libc don't.
+func TestWithAdded_generationOrder(t *testing.T) {
+	t.Parallel()
+	base := &aquag2.Registry{
+		Assets:  entriesOf("darwin/amd64", "linux/amd64", "darwin/arm64+rosetta2"),
+		Pending: &aquag2.Pending{Until: "2026-12-31T00:00:00Z", Environments: []*aquag2.PendingEnvironment{{OS: "linux", Arch: "arm64", From: "v1.0.0"}}},
+	}
+	order := newGenOrder(entriesOf("darwin/amd64", "linux/amd64", "linux/arm64", "darwin/arm64+rosetta2"))
+	added := withAdded(base, []string{"linux/arm64"}, nil, map[string]*tried{
+		"linux/arm64": {entry: entryOf("linux/arm64"), order: order},
+	})
+	want := []string{"darwin/amd64", "linux/amd64", "linux/arm64", "darwin/arm64+emulated"}
+	if keys := assetKeys(added.Assets); !cmp.Equal(keys, want) {
+		t.Errorf("got %v", keys)
+	}
+	if added.Pending != nil {
+		t.Errorf("still waits: %+v", added.Pending)
 	}
 }
 

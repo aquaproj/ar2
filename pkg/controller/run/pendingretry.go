@@ -187,7 +187,8 @@ type tried struct {
 	// assets have settled.
 	githubRelease bool
 	// order is the order generating the version now gives its entries, which says where the
-	// entry goes among those of the file. Every environment tried in one go shares it.
+	// entry goes among those of the file. Every environment tried in one go that the
+	// generation made an entry for shares it; one it made none for has no entry to place.
 	order *genOrder
 }
 
