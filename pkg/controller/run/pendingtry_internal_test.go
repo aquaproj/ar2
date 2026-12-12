@@ -50,6 +50,22 @@ func TestTryEnvironments_http(t *testing.T) {
 	if !cmp.Equal(r.review, []string{"can be verified with less than in v1.0.0: linux/arm64: cosign"}) {
 		t.Errorf("linux/arm64 review: %v", r.review)
 	}
+	sharesOrder(t, results)
+}
+
+// sharesOrder checks that every environment tried in one go has the order of generating the
+// version, the same one.
+func sharesOrder(t *testing.T, results map[string]*tried) {
+	t.Helper()
+	var order *genOrder
+	for key, r := range results {
+		if order == nil {
+			order = r.order
+		}
+		if r.order == nil || r.order != order {
+			t.Errorf("%s: the order of generating the version isn't shared: %+v", key, r)
+		}
+	}
 }
 
 // arm64ELF is the header of an ELF executable built for arm64, and nothing else.
@@ -107,6 +123,13 @@ func TestTryEnvironments_emulated(t *testing.T) {
 	}
 	got := results["darwin/arm64"].entry
 	if got == nil || got.URL != amd64.URL || !got.Rosetta2 || got.Arch != "arm64" {
-		t.Errorf("darwin/arm64: %+v", results["darwin/arm64"])
+		t.Fatalf("darwin/arm64: %+v", results["darwin/arm64"])
+	}
+	// The order of generating the version comes with it, and puts the entry emulate made
+	// after every generated one, where generating the version with it there would have.
+	file := entriesOf("darwin/amd64", "linux/amd64", "windows/amd64")
+	added := insertEntry(file, got, results["darwin/arm64"].order)
+	if keys := assetKeys(added); !cmp.Equal(keys, []string{"darwin/amd64", "linux/amd64", "windows/amd64", "darwin/arm64+emulated"}) {
+		t.Errorf("added: %v", keys)
 	}
 }
