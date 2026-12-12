@@ -39,6 +39,28 @@ type fakeRegistry struct {
 	descriptions []string
 	// body is the description of the last pull request opened from a branch of its own.
 	body string
+	// addedAt is what AddedAt answers, by path.
+	addedAt map[string]time.Time
+	// open are the pull requests PullRequestFrom answers, by branch, and edited the
+	// descriptions given them.
+	open   map[string]*gogithub.PullRequest
+	edited map[int]string
+}
+
+func (f *fakeRegistry) AddedAt(_ context.Context, path string) (time.Time, error) {
+	return f.addedAt[path], nil
+}
+
+func (f *fakeRegistry) PullRequestFrom(_ context.Context, branch string) (*gogithub.PullRequest, error) {
+	return f.open[branch], nil
+}
+
+func (f *fakeRegistry) EditPullRequestBody(_ context.Context, number int, body string) error {
+	if f.edited == nil {
+		f.edited = map[int]string{}
+	}
+	f.edited[number] = body
+	return nil
 }
 
 // fakeID is the id whatever package a test is about is held under. What the tests check is
@@ -162,6 +184,10 @@ type failingAutoMerger struct{}
 
 func (failingAutoMerger) EnableAutoMerge(_ context.Context, _ string) error {
 	return errors.New("auto-merge is not allowed for this repository")
+}
+
+func (failingAutoMerger) DisableAutoMerge(_ context.Context, _ string) error {
+	return nil
 }
 
 func (failingAutoMerger) GetStars(_ context.Context, _ []github.Repo) (map[string]int, map[string]string, error) {
@@ -421,6 +447,10 @@ func TestPartition(t *testing.T) {
 
 // countingAutoMerger records that it was the one asked.
 type countingAutoMerger struct{ calls int }
+
+func (c *countingAutoMerger) DisableAutoMerge(_ context.Context, _ string) error {
+	return nil
+}
 
 func (c *countingAutoMerger) EnableAutoMerge(_ context.Context, _ string) error {
 	c.calls++

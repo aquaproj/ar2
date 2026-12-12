@@ -118,7 +118,7 @@ func (cmp *comparison) split(lost []string, v *version) ([]*waitingEnv, []string
 	var rest []string
 	for _, key := range lost {
 		w, ok := sources[key]
-		if !ok || !waitable(v.Excluded, key) {
+		if !ok || !waitable(v, key) {
 			rest = append(rest, key)
 			continue
 		}
@@ -127,19 +127,28 @@ func (cmp *comparison) split(lost []string, v *version) ([]*waitingEnv, []string
 	return waiting, rest
 }
 
-// waitable says whether an environment the version doesn't cover is one to wait for: nothing
-// says the release has something for it that doesn't work. An environment left out because
-// its asset is a build for another arch, its archive lacks a file the definition names, or
-// its assets tie is the release's answer, and waiting changes none of it. One the release has
-// no asset for, or whose asset the server refused, may be uploaded later.
-func waitable(excluded []*verify.Excluded, key string) bool {
+// waitable says whether an environment the version doesn't cover is one to wait for: the
+// release has no asset for it, or the server refused the asset. That is what may change once
+// the release has uploaded everything.
+//
+// What is there and doesn't work isn't: a build for another arch, an archive lacking a file
+// the definition names, assets that tie. Neither is an environment the definition leaves out
+// for the version, through supported_envs, or one nothing says anything about because the
+// entries weren't picked from a release's asset list: an http package's URLs come from the
+// definition, and nothing but a refused download says its asset isn't there.
+func waitable(v *version, key string) bool {
 	env := platformOf(key)
-	for _, e := range excluded {
-		if !e.Unavailable && e.Environment() == env {
+	unavailable := false
+	for _, e := range v.Excluded {
+		if e.Environment() != env {
+			continue
+		}
+		if !e.Unavailable {
 			return false
 		}
+		unavailable = true
 	}
-	return true
+	return unavailable || v.unlisted
 }
 
 // platformOf is the os/arch of an environment as assetKey says it.

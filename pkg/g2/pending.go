@@ -39,3 +39,44 @@ func (c *Client) PendingDescriptions(ctx context.Context, since time.Time) ([]st
 		opts.Page = resp.NextPage
 	}
 }
+
+// PullRequestFrom is the open pull request from the branch, or nil when there is none.
+func (c *Client) PullRequestFrom(ctx context.Context, branch string) (*gogithub.PullRequest, error) {
+	return c.pullRequestFrom(ctx, branch)
+}
+
+// EditPullRequestBody replaces a pull request's description. It is the pull request client
+// that edits it, the one that opened it.
+func (c *Client) EditPullRequestBody(ctx context.Context, number int, body string) error {
+	if _, _, err := c.prGH.PullRequests.Edit(ctx, c.owner, c.repo, number, &gogithub.PullRequest{Body: &body}); err != nil {
+		return fmt.Errorf("edit the description of pull request %d: %w", number, err)
+	}
+	return nil
+}
+
+// AddedAt is when the file was first committed on the default branch, or the zero time when
+// no commit there touches it.
+//
+// It tells a version that was published before the time its environments were waited for
+// until from one whose pull request only merged after it. The commits touching one version's
+// file are few: the one adding it, and one per pull request adding environments to it.
+func (c *Client) AddedAt(ctx context.Context, path string) (time.Time, error) {
+	opts := &gogithub.CommitsListOptions{SHA: DefaultBranch, Path: path}
+	opts.PerPage = pullRequestsPerPage
+	var oldest time.Time
+	for {
+		commits, resp, err := c.gh.Repositories.ListCommits(ctx, c.owner, c.repo, opts)
+		if err != nil {
+			return time.Time{}, fmt.Errorf("list the commits of %s: %w", path, err)
+		}
+		for _, commit := range commits {
+			if t := commit.GetCommit().GetCommitter().GetDate().Time; oldest.IsZero() || t.Before(oldest) {
+				oldest = t
+			}
+		}
+		if resp == nil || resp.NextPage == 0 {
+			return oldest, nil
+		}
+		opts.Page = resp.NextPage
+	}
+}

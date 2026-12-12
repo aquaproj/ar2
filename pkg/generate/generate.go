@@ -110,7 +110,7 @@ func (g *Generator) Generate(ctx context.Context, logger *slog.Logger, input *In
 	dropUnpublished(logger, reg, rel.names)
 	declared := signingKinds(reg)
 	g.inferProvenance(ctx, logger, input, base, reg, rel.names)
-	out := &Generated{Registry: reg, Left: left}
+	out := &Generated{Registry: reg, Left: left, FromRelease: true, SupportedEnvs: supportedEnvs(base)}
 	defer func() { out.Inferred = inferredKinds(declared, reg) }()
 	// What is inferred about signing is GitHub's: the identity it assumes is a
 	// workflow of the package's repository on github.com, which a release on an
@@ -156,6 +156,12 @@ type Generated struct {
 	// release rather than written in the definition: "slsa_provenance", "cosign",
 	// "packslip".
 	Inferred map[string]bool
+	// FromRelease says the assets were picked from the release's asset list, and
+	// SupportedEnvs is what the definition, resolved for the version, says it supports.
+	// An environment the file leaves out without a Left is then one the release has no
+	// asset for, unless SupportedEnvs leaves it out: see leftOut.
+	FromRelease   bool
+	SupportedEnvs []string
 }
 
 // useConfig replaces the aqua-registry definition with aqua-registry-g2's own when
@@ -385,4 +391,18 @@ func repo(pkgName string) (string, string, error) {
 		name = name[:i]
 	}
 	return owner, name, nil
+}
+
+func supportedEnvs(base *aquaregistry.PackageInfo) []string {
+	if base == nil {
+		return nil
+	}
+	return base.SupportedEnvs
+}
+
+// Unlisted says that an environment the file says nothing about is one the release has no
+// asset for: the assets were picked from the release's list, and the definition names no
+// supported_envs that would leave an environment out on purpose.
+func (g *Generated) Unlisted() bool {
+	return g.FromRelease && len(g.SupportedEnvs) == 0
 }

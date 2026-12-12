@@ -134,21 +134,16 @@ func (c *Controller) retryVersion(ctx context.Context, r *runState, pkgName, ver
 		s.Forget(pkgName, version)
 		return
 	}
-	p := file.reg.Pending
-	if p == nil || len(p.Environments) == 0 {
-		// Every environment came, or the version was generated again.
-		s.Forget(pkgName, version)
-		return
-	}
-	until, err := time.Parse(time.RFC3339, p.Until)
-	if err != nil {
-		logger.Warn("the version's until can't be read, so nothing is waited for", "until", p.Until)
+	until, ok := waitsUntil(logger, file.reg.Pending)
+	if !ok {
 		s.Forget(pkgName, version)
 		return
 	}
 	if !r.now.Before(until) {
-		c.expire(ctx, r, logger, pkgName, version, file, until, w)
-		s.Forget(pkgName, version)
+		// Kept when what didn't come couldn't be said, for the next run to say it.
+		if c.expire(ctx, r, logger, pkgName, version, file, until) {
+			s.Forget(pkgName, version)
+		}
 		return
 	}
 	if !w.LastTry.IsZero() && r.now.Sub(w.LastTry) < retryEvery {
@@ -222,7 +217,7 @@ func (c *Controller) retry(ctx context.Context, r *runState, logger *slog.Logger
 	if base.reg.Pending == nil || len(base.reg.Pending.Environments) == 0 {
 		return
 	}
-	results, err := c.tryEnvironments(ctx, logger, r.input, pkgName, version, file.reg, base.reg.Pending.Environments, releaseSettles)
+	results, err := c.tryer()(ctx, logger, r.input, pkgName, version, file.reg, base.reg.Pending.Environments, releaseSettles)
 	if _, unsettled := errors.AsType[*generate.UnsettledReleaseError](err); unsettled {
 		// An upload halfway through can look like an asset that isn't what it says, so
 		// the release is left until it settles, the way generating it was.
@@ -234,7 +229,7 @@ func (c *Controller) retry(ctx context.Context, r *runState, logger *slog.Logger
 		logger.Warn("failed to try the environments the version waits for again", "error", err.Error())
 		return
 	}
-	got, tampered := sortTries(results, w, open)
+	got, tampered := sortTries(results, w)
 	if len(got) == 0 && len(tampered) == 0 {
 		logger.Info("no environment the version waits for is there yet")
 		return
@@ -260,26 +255,22 @@ func (c *Controller) startingPoint(ctx context.Context, branch string, open bool
 
 // sortTries tells the environments that came from the ones whose asset failed a check of its
 // integrity, by key. An asset of another type than a GitHub release's that fails is taken for
-// one still uploading the first time, and for what it says the second. An entry that has to
-// be looked at isn't added to a pull request already open, which may be set to merge itself:
-// it is added once that one is merged.
-func sortTries(results map[string]*tried, w *state.Waiting, open bool) ([]string, map[string]string) {
+// one still uploading the first time, and for what it says the second.
+func sortTries(results map[string]*tried, w *state.Waiting) ([]string, map[string]string) {
 	var got []string
 	tampered := map[string]string{}
 	for _, key := range slices.Sorted(maps.Keys(results)) {
 		t := results[key]
+		if t.tampered == "" {
+			delete(w.Failed, key)
+		}
 		switch {
+		case t.tampered != "" && (t.githubRelease || w.Failed[key]):
+			tampered[key] = t.tampered
 		case t.tampered != "":
-			if t.githubRelease || w.Failed[key] {
-				tampered[key] = t.tampered
-				continue
-			}
 			failedOnce(w, key)
-		case t.entry != nil && (!open || len(t.review) == 0):
-			delete(w.Failed, key)
+		case t.entry != nil:
 			got = append(got, key)
-		default:
-			delete(w.Failed, key)
 		}
 	}
 	return got, tampered
@@ -343,6 +334,7 @@ func (c *Controller) addEnvironments(ctx context.Context, r *runState, logger *s
 	if a.open {
 		logger.Info("added environments to the pull request open for them", "branch", a.branch,
 			"added", strings.Join(a.got, ", "))
+		c.reviewOpen(ctx, logger, a)
 		return
 	}
 	c.openAdded(ctx, r, logger, version, title, a)
@@ -366,6 +358,24 @@ func (c *Controller) openAdded(ctx context.Context, r *runState, logger *slog.Lo
 	}
 	if err := c.autoMerger().EnableAutoMerge(ctx, pr.GetNodeID()); err != nil {
 		logger.Warn("failed to enable auto-merge; the pull request stays open",
+			"number", pr.GetNumber(), "error", err.Error())
+	}
+}
+
+// reviewOf the pull request already open leaves it for review when something just added to
+// it has to be looked at. It may have been set to merge itself, so auto-merge goes off too.
+func (c *Controller) reviewOpen(ctx context.Context, logger *slog.Logger, a *added) {
+	if len(reviewOf(a)) == 0 {
+		return
+	}
+	pr, err := c.g2.PullRequestFrom(ctx, a.branch)
+	if err != nil || pr == nil {
+		logger.Warn("failed to find the pull request to leave for review", "branch", a.branch)
+		return
+	}
+	c.g2.Label(ctx, logger, pr.GetNumber(), g2.NeedsReviewLabel)
+	if err := c.autoMerger().DisableAutoMerge(ctx, pr.GetNodeID()); err != nil {
+		logger.Warn("failed to turn auto-merge off for the pull request left for review",
 			"number", pr.GetNumber(), "error", err.Error())
 	}
 }
@@ -630,31 +640,62 @@ func (c *Controller) reviewEntry(ctx context.Context, logger *slog.Logger, pkgNa
 	return review
 }
 
-// expire tells a person about the environments a version waited for that didn't come in time.
+// expire tells a person about the environments a version waited for that didn't come in time,
+// and says whether it did, which is when the version is let go of.
 //
-// A version that was on the default branch before its until is tried once more, so the issue
-// says what was last found; what comes then isn't added, since no pull request is opened after
-// the until. One that only got there after it -- its pull request waited for a review -- was
-// never tried, and the issue says so. The environments a pull request still open adds aren't
+// A version whose file was on the default branch before its until is tried once more, so the
+// issue says what was last found; what comes then isn't added, since no pull request is opened
+// after the until. One that only got there after it -- its pull request waited for a review --
+// isn't tried, and the issue says so. The environments a pull request still open adds aren't
 // said: that pull request is a person's already.
-func (c *Controller) expire(ctx context.Context, r *runState, logger *slog.Logger, pkgName, version string, file *publishedFile, until time.Time, w *state.Waiting) {
+func (c *Controller) expire(ctx context.Context, r *runState, logger *slog.Logger, pkgName, version string, file *publishedFile, until time.Time) bool {
 	envs := c.notInOpenPullRequest(ctx, r, pkgName, version, file.reg.Pending.Environments)
 	if len(envs) == 0 {
-		return
+		return true
+	}
+	dir, _ := c.g2.Dir(pkgName)
+	added, err := c.g2.AddedAt(ctx, dir+"/"+file.path)
+	if err != nil {
+		logger.Warn("failed to read when the version was published", "error", err.Error())
+		return false
 	}
 	stamp := until.UTC().Format(time.RFC3339)
 	reasons := make(map[string]string, len(envs))
-	if w.LastTry.IsZero() {
+	if !added.Before(until) {
 		for _, env := range envs {
 			reasons[pendingKey(env)] = "the version was published after " + stamp + ", the last time it was to be tried, so it wasn't tried"
 		}
 	} else {
-		results, err := c.tryEnvironments(ctx, logger, r.input, pkgName, version, file.reg, envs, 0)
+		results, err := c.tryer()(ctx, logger, r.input, pkgName, version, file.reg, envs, 0)
 		for _, env := range envs {
 			reasons[pendingKey(env)] = expiredReason(stamp, results[pendingKey(env)], err)
 		}
 	}
-	c.reportWaitedFor(ctx, logger, pkgName, version, file.reg, envs, reasons)
+	return c.reportWaitedFor(ctx, logger, pkgName, version, file.reg, envs, reasons)
+}
+
+// waitsUntil is when the file waits for its environments until, and false when it waits for
+// none: every environment came, the version was generated again, or the until can't be read.
+func waitsUntil(logger *slog.Logger, p *aquag2.Pending) (time.Time, bool) {
+	if p == nil || len(p.Environments) == 0 {
+		return time.Time{}, false
+	}
+	until, err := time.Parse(time.RFC3339, p.Until)
+	if err != nil {
+		logger.Warn("the version's until can't be read, so nothing is waited for", "until", p.Until)
+		return time.Time{}, false
+	}
+	return until, true
+}
+
+// tryFunc is tryEnvironments, which a test replaces to try nothing over the network.
+type tryFunc func(ctx context.Context, logger *slog.Logger, input *Input, pkgName, version string, published *aquag2.Registry, envs []*aquag2.PendingEnvironment, settle time.Duration) (map[string]*tried, error)
+
+func (c *Controller) tryer() tryFunc {
+	if c.try != nil {
+		return c.try
+	}
+	return c.tryEnvironments
 }
 
 // notInOpenPullRequest is the environments that a pull request still open for the version
@@ -711,10 +752,11 @@ func (c *Controller) reportPendingTampered(ctx context.Context, logger *slog.Log
 
 // reportWaitedFor says, in the package's issue about environments left out, which
 // environments the version waited for and goes without, and why. Once a file of the version
-// covers one, ar2 close-issues closes it, as it does any other.
-func (c *Controller) reportWaitedFor(ctx context.Context, logger *slog.Logger, pkgName, version string, reg *aquag2.Registry, envs []*aquag2.PendingEnvironment, reasons map[string]string) {
+// covers one, ar2 close-issues closes it, as it does any other. It says whether it was said;
+// a run without issues says it nowhere and is done with it.
+func (c *Controller) reportWaitedFor(ctx context.Context, logger *slog.Logger, pkgName, version string, reg *aquag2.Registry, envs []*aquag2.PendingEnvironment, reasons map[string]string) bool {
 	if c.issues == nil || len(envs) == 0 {
-		return
+		return true
 	}
 	excluded := make([]*verify.Excluded, 0, len(envs))
 	for _, env := range envs {
@@ -728,9 +770,11 @@ func (c *Controller) reportWaitedFor(ctx context.Context, logger *slog.Logger, p
 	body, err := excludedBody(pkgName, []*excludedVersion{{version: version, excluded: excluded}})
 	if err != nil {
 		logger.Warn("failed to say which environments didn't come", "error", err.Error())
-		return
+		return false
 	}
 	if err := c.say(ctx, logger, pkgName, excludedTitle(pkgName), ExcludedLabel, body); err != nil {
 		logger.Warn("failed to report the environments that didn't come", "error", err.Error())
+		return false
 	}
+	return true
 }

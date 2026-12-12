@@ -76,6 +76,11 @@ func TestState_Wait(t *testing.T) {
 	if s.Pending != nil {
 		t.Fatal("a state built from scratch has an index, so it is never rebuilt")
 	}
+	s.Wait("sst/opencode", "v1.0.0", time.Now())
+	if s.Pending != nil {
+		t.Fatal("a state without an index started one, so it is never rebuilt")
+	}
+	s.Pending = map[string]map[string]*state.Waiting{}
 	until := time.Date(2026, 12, 13, 23, 42, 0, 0, time.UTC)
 	s.Wait("sst/opencode", "v1.0.0", until)
 	s.Pending["sst/opencode"]["v1.0.0"].LastTry = until.Add(-time.Hour)

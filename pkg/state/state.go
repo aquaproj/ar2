@@ -79,9 +79,12 @@ type Waiting struct {
 
 // Wait indexes a version that waits for environments until the time. A version generated
 // again starts over.
+//
+// A state without an index indexes nothing: it is rebuilt from the pull requests, which find
+// this version too, and an index started here would read as one that needs no rebuilding.
 func (s *State) Wait(pkgName, version string, until time.Time) {
 	if s.Pending == nil {
-		s.Pending = map[string]map[string]*Waiting{}
+		return
 	}
 	if s.Pending[pkgName] == nil {
 		s.Pending[pkgName] = map[string]*Waiting{}

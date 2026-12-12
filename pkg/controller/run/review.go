@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"strings"
 
 	"github.com/aquaproj/ar2/pkg/g2"
 )
@@ -46,6 +47,7 @@ func (c *Controller) openReview(ctx context.Context, logger *slog.Logger, def *d
 		}
 		logger.Info("added versions to the pull request of the versions left for review",
 			"package", pkgName, "num_of_versions", len(versions), "branch", branch)
+		c.sayPending(ctx, logger, pkgName, branch, versions)
 		return c.summarize(logger, pkgName, versions)
 	}
 
@@ -120,4 +122,23 @@ func reviewTitle(pkgName string, versions []*version) string {
 		return fmt.Sprintf("feat(%s): add %s, which needs review", pkgName, versions[0].Version)
 	}
 	return fmt.Sprintf("feat(%s): add %d versions that need review", pkgName, len(versions))
+}
+
+// sayPending adds to the description of the pull request open on the branch which of the
+// versions just committed to it wait for environments, the way a pull request opened for them
+// says it. Failing to is said and nothing more: the versions are on the branch.
+func (c *Controller) sayPending(ctx context.Context, logger *slog.Logger, pkgName, branch string, versions []*version) {
+	var b strings.Builder
+	writePending(&b, pkgName, versions)
+	if b.Len() == 0 {
+		return
+	}
+	pr, err := c.g2.PullRequestFrom(ctx, branch)
+	if err != nil || pr == nil {
+		logger.Warn("failed to find the pull request to say what its versions wait for", "branch", branch)
+		return
+	}
+	if err := c.g2.EditPullRequestBody(ctx, pr.GetNumber(), pr.GetBody()+b.String()); err != nil {
+		logger.Warn("failed to say what the versions wait for", "error", err.Error())
+	}
 }

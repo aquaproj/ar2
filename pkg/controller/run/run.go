@@ -65,6 +65,8 @@ type Controller struct {
 	// coreRemaining asks how much of the REST API's hourly budget is left. Nil, which a
 	// controller without a GitHub client has, never stops a walk.
 	coreRemaining func(context.Context) (int, error)
+	// try tries the environments a version waits for again. Nil is tryEnvironments.
+	try tryFunc
 }
 
 // maxPagesPerRun is how many pages of releases or tags a run's walks read before it walks
@@ -153,6 +155,12 @@ type PullRequests interface {
 	// for versions that wait for environments, which is what the index of them is rebuilt
 	// from when the state is lost.
 	PendingDescriptions(ctx context.Context, since time.Time) ([]string, error)
+	// AddedAt is when a file was first committed on the default branch, which is when the
+	// pull request of the version merged.
+	AddedAt(ctx context.Context, path string) (time.Time, error)
+	// PullRequestFrom is the open pull request from a branch, or nil.
+	PullRequestFrom(ctx context.Context, branch string) (*gogithub.PullRequest, error)
+	EditPullRequestBody(ctx context.Context, number int, body string) error
 }
 
 // GraphQL is the part of GitHub's GraphQL API a run uses.
@@ -162,6 +170,7 @@ type PullRequests interface {
 // aqua-registry has gained since the state was built.
 type GraphQL interface {
 	EnableAutoMerge(ctx context.Context, pullRequestID string) error
+	DisableAutoMerge(ctx context.Context, pullRequestID string) error
 	GetStars(ctx context.Context, repos []github.Repo) (map[string]int, map[string]string, error)
 	FillForbiddenStars(ctx context.Context, stars map[string]int, reasons map[string]string)
 	// Versions, Tags and ReleasesOrTags are the sweep: they say what each package's
@@ -208,6 +217,7 @@ func coreRemaining(gh *gogithub.Client) func(context.Context) (int, error) {
 // AutoMerger turns a pull request over to its checks.
 type AutoMerger interface {
 	EnableAutoMerge(ctx context.Context, pullRequestID string) error
+	DisableAutoMerge(ctx context.Context, pullRequestID string) error
 }
 
 // UseAutoMerger says what turns auto-merge on, where the reading client does it otherwise.
@@ -1433,6 +1443,7 @@ func (c *Controller) generate(ctx context.Context, logger *slog.Logger, input *I
 		Registry:    reg,
 		NeedsReview: filled.NeedsReview || dropped,
 		Excluded:    append(excludedOf(left, reg), filled.Excluded...),
+		unlisted:    generated.Unlisted(),
 	}
 	if filled.Offered == 0 {
 		if err := publishedNothing(filled); err != nil {
