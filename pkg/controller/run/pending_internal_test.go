@@ -207,11 +207,14 @@ func TestNewRelease(t *testing.T) {
 // which a person has been told about already.
 func TestReviewLostSigning_heldWaiting(t *testing.T) {
 	t.Parallel()
+	// reviewLostSigning reads the clock, so the until is the clock's.
+	now := time.Now()
+	until := now.Add(48 * time.Hour).UTC().Truncate(time.Second)
 	reg := &fakeRegistry{versions: map[string]*aquag2.Registry{
 		"2.43.6": registryOf(withFiles(signed("linux", "amd64"), "aws")),
 		"2.43.7": {
 			Pending: &aquag2.Pending{
-				Until:        "2026-12-12T00:00:00Z",
+				Until:        until.Format(time.RFC3339),
 				Environments: []*aquag2.PendingEnvironment{{OS: "linux", Arch: "amd64", From: "2.43.6", Commands: []string{"aws"}}},
 			},
 			Assets: []*generate.Asset{signed("darwin", "arm64")},
@@ -222,11 +225,11 @@ func TestReviewLostSigning_heldWaiting(t *testing.T) {
 		Version: "2.43.8", Registry: registryOf(signed("darwin", "arm64")),
 		Excluded: []*verify.Excluded{refusedFor("linux")},
 	}}
-	cmpWith, ok := c.heldComparison(t.Context(), discardLogger(), "aws/aws-cli", "2.43.7", genTime)
+	cmpWith, ok := c.heldComparison(t.Context(), discardLogger(), "aws/aws-cli", "2.43.7", now)
 	if !ok || len(cmpWith.waiting) != 1 {
 		t.Fatalf("readable %v, waiting %+v", ok, cmpWith)
 	}
-	after, ok := c.heldComparison(t.Context(), discardLogger(), "aws/aws-cli", "2.43.7", genTime.Add(3*24*time.Hour))
+	after, ok := c.heldComparison(t.Context(), discardLogger(), "aws/aws-cli", "2.43.7", until)
 	if !ok || len(after.waiting) != 0 {
 		t.Errorf("after the until the environments still count: %+v", after)
 	}
@@ -234,6 +237,11 @@ func TestReviewLostSigning_heldWaiting(t *testing.T) {
 		[]string{"2.43.8", "2.43.7", "2.43.6"}, map[string]struct{}{"2.43.7": {}, "2.43.6": {}}, true)
 	if generated[0].NeedsReview {
 		t.Errorf("left for review: lost %v", generated[0].LostEnvironments)
+	}
+	// It is still waited for, from the version it was waited for from.
+	want := []*aquag2.PendingEnvironment{{OS: "linux", Arch: "amd64", From: "2.43.6", Commands: []string{"aws"}}}
+	if p := generated[0].Registry.Pending; p == nil || !cmp.Equal(p.Environments, want) {
+		t.Errorf("pending: %+v", p)
 	}
 }
 
@@ -779,4 +787,41 @@ func containsAll(s string, subs ...string) bool {
 		}
 	}
 	return true
+}
+
+// A version tried less than an hour ago isn't tried again, and a GitHub release still uploading
+// is left until it settles without counting as tried.
+func TestRetryVersion_timing(t *testing.T) {
+	t.Parallel()
+	file := publishedWaiting(t, "2026-12-13T23:42:00Z")
+	path := g2.PackageDir(fakeID) + "/" + file.path
+	reg := &fakeRegistry{files: map[string]string{"main:" + path: file.raw}}
+	c := New(ghClient(t), nil, nil, reg, failingAutoMerger{}, nil, nil)
+	calls := 0
+	var answer error
+	c.try = func(context.Context, *slog.Logger, *Input, string, string, *aquag2.Registry, []*aquag2.PendingEnvironment, time.Duration) (map[string]*tried, error) {
+		calls++
+		return map[string]*tried{}, answer
+	}
+	s := indexedState()
+	s.Wait("a/b", "v1.1.0", genTime.Add(time.Hour))
+	w := s.Pending["a/b"]["v1.1.0"]
+	r := &runState{logger: discardLogger(), input: &Input{State: s}, now: genTime, inFlight: map[string]struct{}{}}
+
+	w.LastTry = genTime.Add(-59 * time.Minute)
+	c.retryVersion(t.Context(), r, "a/b", "v1.1.0", w)
+	if calls != 0 {
+		t.Fatal("tried again within the hour")
+	}
+	w.LastTry = genTime.Add(-time.Hour)
+	answer = &generate.UnsettledReleaseError{}
+	c.retryVersion(t.Context(), r, "a/b", "v1.1.0", w)
+	if calls != 1 || !w.LastTry.Equal(genTime.Add(-time.Hour)) {
+		t.Errorf("tried %d times, last try %v: a release still uploading counted as tried", calls, w.LastTry)
+	}
+	answer = nil
+	c.retryVersion(t.Context(), r, "a/b", "v1.1.0", w)
+	if calls != 2 || !w.LastTry.Equal(genTime) {
+		t.Errorf("tried %d times, last try %v", calls, w.LastTry)
+	}
 }

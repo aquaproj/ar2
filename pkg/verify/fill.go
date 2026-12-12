@@ -248,6 +248,16 @@ func (v *Verifier) signedOnly(ctx context.Context, logger *slog.Logger, pkgName,
 	}
 }
 
+// EmulateFrom gives each arm64 entry whose build turned out to be 32-bit ARM the amd64 entry of
+// its OS among others, and returns the entries that makes. It is emulate for an entry completed
+// on its own, after the version: the amd64 entry it takes is one already checked and published.
+func (f *Filled) EmulateFrom(logger *slog.Logger, others []*generate.Asset) []*generate.Asset {
+	n := len(others)
+	kept := f.emulate(logger, slices.Clone(others))
+	f.arm32 = nil
+	return kept[n:]
+}
+
 // nothingFor records an environment the release has nothing for: its asset refused, or a
 // build for another arch.
 func (f *Filled) nothingFor(logger *slog.Logger, asset *generate.Asset, err error) {

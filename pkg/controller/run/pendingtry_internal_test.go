@@ -75,3 +75,38 @@ func serveB(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 	}
 }
+
+// An arm64 build of macOS that turns out to be 32-bit ARM gets the published amd64 entry of the
+// OS through emulation, as generating the version with it there would have given.
+func TestTryEnvironments_emulated(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/b-darwin-arm" {
+			http.NotFound(w, r)
+			return
+		}
+		b := arm64ELF()
+		b[18] = 40 // EM_ARM
+		_, _ = w.Write(b)
+	}))
+	t.Cleanup(srv.Close)
+	reg := &fakeRegistry{config: &aquag2.Config{PackageInfo: &aquaregistry.PackageInfo{
+		Type:         aquaregistry.PkgInfoTypeHTTP,
+		URL:          srv.URL + "/b-{{.OS}}-{{.Arch}}",
+		Format:       "raw",
+		Files:        []*aquaregistry.File{{Name: "b"}},
+		Replacements: aquaregistry.Replacements{"arm64": "arm"},
+	}}}
+	c := New(ghClient(t), srv.Client(), generate.New(nil, srv.Client()), reg, failingAutoMerger{}, verify.New(srv.Client(), nil), nil)
+	amd64 := &generate.Asset{OS: "darwin", Arch: "amd64", Type: "http", URL: srv.URL + "/b-darwin-amd64", Checksum: "aa"}
+	published := &aquag2.Registry{Assets: []*generate.Asset{amd64}}
+	results, err := c.tryEnvironments(t.Context(), discardLogger(), &Input{Verify: true}, "a/b", "v1.1.0", published,
+		[]*aquag2.PendingEnvironment{{OS: "darwin", Arch: "arm64", From: "v1.0.0"}}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := results["darwin/arm64"].entry
+	if got == nil || got.URL != amd64.URL || !got.Rosetta2 || got.Arch != "arm64" {
+		t.Errorf("darwin/arm64: %+v", results["darwin/arm64"])
+	}
+}

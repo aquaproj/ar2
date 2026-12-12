@@ -538,7 +538,7 @@ func (c *Controller) tryEnvironments(ctx context.Context, logger *slog.Logger, i
 			out[key] = leftFor(generated.Left, env)
 			continue
 		}
-		t := c.tryEntry(ctx, logger, input, def, pkgName, version, generated, asset)
+		t := c.tryEntry(ctx, logger, input, def, pkgName, version, generated, asset, published)
 		if t.entry != nil {
 			t.review = append(t.review, c.reviewEntry(ctx, logger, pkgName, env, version, published, t.entry, olderFiles)...)
 		}
@@ -583,7 +583,10 @@ func leftFor(left []*generate.Left, env *aquag2.PendingEnvironment) *tried {
 }
 
 // tryEntry completes and checks one environment's entry the way generating a version does.
-func (c *Controller) tryEntry(ctx context.Context, logger *slog.Logger, input *Input, def *definition, pkgName, version string, generated *generate.Generated, asset *generate.Asset) *tried {
+//
+// An arm64 build of macOS or Windows that turns out to be 32-bit ARM gets the published amd64
+// entry of its OS through emulation, as generating the version with it there would have given.
+func (c *Controller) tryEntry(ctx context.Context, logger *slog.Logger, input *Input, def *definition, pkgName, version string, generated *generate.Generated, asset *generate.Asset, published *aquag2.Registry) *tried {
 	t := &tried{githubRelease: asset.Type == aquaregistry.PkgInfoTypeGitHubRelease}
 	one := &generate.Generated{
 		Registry: &generate.Registry{
@@ -601,6 +604,10 @@ func (c *Controller) tryEntry(ctx context.Context, logger *slog.Logger, input *I
 		} else {
 			t.missing = err.Error()
 		}
+		return t
+	}
+	if emulated := filled.EmulateFrom(logger, published.Assets); len(emulated) == 1 {
+		t.entry = emulated[0]
 		return t
 	}
 	if filled.Offered == 0 {
