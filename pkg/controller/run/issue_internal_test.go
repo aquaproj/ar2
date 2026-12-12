@@ -38,6 +38,14 @@ func (f *fakeIssues) CreateComment(_ context.Context, _, _ string, number int, c
 	return &gogithub.IssueComment{}, &gogithub.Response{}, nil
 }
 
+func (f *fakeIssues) ListComments(_ context.Context, _, _ string, number int, _ *gogithub.IssueListCommentsOptions) ([]*gogithub.IssueComment, *gogithub.Response, error) {
+	out := make([]*gogithub.IssueComment, 0, len(f.comments[number]))
+	for _, body := range f.comments[number] {
+		out = append(out, &gogithub.IssueComment{Body: new(body)})
+	}
+	return out, &gogithub.Response{}, nil
+}
+
 func excludedVersions() []*version {
 	return []*version{{
 		Version: "v1.2.3",
@@ -90,7 +98,7 @@ func TestController_reportExcluded(t *testing.T) {
 	t.Parallel()
 	issues := &fakeIssues{}
 	c := New(ghClient(t), nil, nil, &fakeRegistry{}, failingAutoMerger{}, nil, nil)
-	c.UseIssues(issues, "aquaproj", "aqua-registry-g2")
+	c.UseIssues(issues, nil, "aquaproj", "aqua-registry-g2")
 
 	c.reportExcluded(context.Background(), discardLogger(), "an/owner", excludedVersions())
 	if len(issues.created) != 1 {
@@ -121,7 +129,7 @@ func TestController_reportExcluded_nothingToSay(t *testing.T) {
 	t.Parallel()
 	issues := &fakeIssues{}
 	c := New(ghClient(t), nil, nil, &fakeRegistry{}, failingAutoMerger{}, nil, nil)
-	c.UseIssues(issues, "aquaproj", "aqua-registry-g2")
+	c.UseIssues(issues, nil, "aquaproj", "aqua-registry-g2")
 	c.reportExcluded(context.Background(), discardLogger(), "an/owner", []*version{{Version: "v1.2.3"}})
 	if len(issues.created) != 0 || len(issues.comments) != 0 {
 		t.Errorf("%d opened, %d commented", len(issues.created), len(issues.comments))
@@ -137,7 +145,7 @@ func TestController_reportTampered(t *testing.T) {
 	t.Parallel()
 	issues := &fakeIssues{}
 	c := New(ghClient(t), nil, nil, &fakeRegistry{}, failingAutoMerger{}, nil, nil)
-	c.UseIssues(issues, "aquaproj", "aqua-registry-g2")
+	c.UseIssues(issues, nil, "aquaproj", "aqua-registry-g2")
 	excluded := excludedTitle("an/owner")
 	other := 3
 	issues.open = []*gogithub.Issue{{Number: &other, Title: &excluded}}
@@ -214,7 +222,8 @@ func TestIssueRecords(t *testing.T) {
 	}
 	want := []*issuemark.Record{{
 		Kind: issuemark.KindMissingEnvironment, Package: "an/owner",
-		Versions: map[string][]string{"v1.2.3": {"windows/amd64"}},
+		Versions:     map[string][]string{"v1.2.3": {"windows/amd64"}},
+		Environments: map[string][]string{"v1.2.3": {"windows/amd64"}},
 	}}
 	if diff := cmp.Diff(want, issuemark.Parse(body)); diff != "" {
 		t.Errorf("the issue about environments (-want +got):\n%s", diff)
@@ -256,7 +265,7 @@ func TestController_reportExcluded_absent(t *testing.T) {
 	}
 	issues := &fakeIssues{}
 	c := New(ghClient(t), nil, nil, &fakeRegistry{}, failingAutoMerger{}, nil, nil)
-	c.UseIssues(issues, "aquaproj", "aqua-registry-g2")
+	c.UseIssues(issues, nil, "aquaproj", "aqua-registry-g2")
 	c.reportExcluded(context.Background(), discardLogger(), "an/owner", absent)
 	if len(issues.created) != 0 || len(issues.comments) != 0 {
 		t.Fatalf("%d opened, %d commented", len(issues.created), len(issues.comments))

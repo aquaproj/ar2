@@ -43,6 +43,7 @@ type Controller struct {
 	// issues is where an environment the registry can't offer is said. Nil says it in
 	// the log and the summary and nowhere else. See UseIssues.
 	issues      Issues
+	issueSearch IssueSearch
 	issuesOwner string
 	issuesRepo  string
 	verifier    *verify.Verifier

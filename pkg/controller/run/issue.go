@@ -20,6 +20,13 @@ type Issues interface {
 	ListByRepo(ctx context.Context, owner, repo string, opts *gogithub.IssueListByRepoOptions) ([]*gogithub.Issue, *gogithub.Response, error)
 	Create(ctx context.Context, owner, repo string, issue gogithub.CreateIssueRequest) (*gogithub.Issue, *gogithub.Response, error)
 	CreateComment(ctx context.Context, owner, repo string, number int, comment gogithub.IssueCommentRequest) (*gogithub.IssueComment, *gogithub.Response, error)
+	ListComments(ctx context.Context, owner, repo string, number int, opts *gogithub.IssueListCommentsOptions) ([]*gogithub.IssueComment, *gogithub.Response, error)
+}
+
+// IssueSearch finds issues by a query, which is how the closed ones of a title are found
+// without listing every closed issue of a label.
+type IssueSearch interface {
+	Issues(ctx context.Context, query string, opts *gogithub.SearchOptions) (*gogithub.IssuesSearchResult, *gogithub.Response, error)
 }
 
 // ExcludedLabel is what the issues about an environment the registry can't offer are
@@ -27,9 +34,11 @@ type Issues interface {
 const ExcludedLabel = "missing-environment"
 
 // UseIssues says where to report the environments a version isn't offered for. Without it
-// they are logged and summarized and nothing else.
-func (c *Controller) UseIssues(issues Issues, owner, repo string) {
+// they are logged and summarized and nothing else. The search finds the issues closed since,
+// for what they said not to be said again; without it only the open issue is read.
+func (c *Controller) UseIssues(issues Issues, search IssueSearch, owner, repo string) {
 	c.issues = issues
+	c.issueSearch = search
 	c.issuesOwner = owner
 	c.issuesRepo = repo
 }
@@ -193,10 +202,16 @@ func excludedBody(pkgName string, versions []*excludedVersion) (string, error) {
 // excludedRecord is what an issue about environments left out is about, for ar2 close-issues to
 // read back.
 func excludedRecord(pkgName string, versions []*excludedVersion) *issuemark.Record {
-	r := &issuemark.Record{Kind: issuemark.KindMissingEnvironment, Package: pkgName, Versions: map[string][]string{}}
+	r := &issuemark.Record{
+		Kind: issuemark.KindMissingEnvironment, Package: pkgName,
+		Versions: map[string][]string{}, Environments: map[string][]string{},
+	}
 	for _, v := range versions {
 		for _, e := range v.excluded {
 			r.Versions[v.version] = append(r.Versions[v.version], e.Environment())
+			if e.Asset != nil {
+				r.Environments[v.version] = append(r.Environments[v.version], assetKey(e.Asset))
+			}
 		}
 	}
 	return r
