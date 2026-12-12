@@ -1442,7 +1442,7 @@ func (c *Controller) generate(ctx context.Context, logger *slog.Logger, input *I
 		Registry:    reg,
 		NeedsReview: filled.NeedsReview || dropped,
 		Excluded:    append(excludedOf(left, reg), filled.Excluded...),
-		unlisted:    generated.Unlisted(),
+		unlisted:    generated.Unlisted,
 	}
 	if filled.Offered == 0 {
 		if err := publishedNothing(filled); err != nil {

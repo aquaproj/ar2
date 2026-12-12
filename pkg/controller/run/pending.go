@@ -148,7 +148,11 @@ func waitable(v *version, key string) bool {
 		}
 		unavailable = true
 	}
-	return unavailable || v.unlisted
+	if unavailable {
+		return true
+	}
+	goos, goarch, _ := strings.Cut(env, "/")
+	return v.unlisted != nil && v.unlisted(goos, goarch)
 }
 
 // platformOf is the os/arch of an environment as assetKey says it.

@@ -552,7 +552,8 @@ func TestCompareAgainst_onlyWhatIsMissing(t *testing.T) {
 	t.Parallel()
 	before := registryOf(signed("darwin", "arm64"), signed("windows", "amd64"))
 	for _, unlisted := range []bool{false, true} {
-		v := &version{Version: "v1.1.0", Registry: registryOf(signed("darwin", "arm64")), unlisted: unlisted}
+		generated := &generate.Generated{FromRelease: unlisted}
+		v := &version{Version: "v1.1.0", Registry: registryOf(signed("darwin", "arm64")), unlisted: generated.Unlisted}
 		compareAgainst(discardLogger(), "a/b", v, &comparison{tag: "v1.0.0", reg: before, record: true, now: genTime, pkgName: "a/b"})
 		if waits := v.Registry.Pending != nil; waits != unlisted {
 			t.Errorf("unlisted %v: waits %v, lost %v", unlisted, waits, v.LostEnvironments)

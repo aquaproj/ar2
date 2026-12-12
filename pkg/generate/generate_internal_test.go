@@ -91,3 +91,23 @@ func TestOnInstance(t *testing.T) {
 		})
 	}
 }
+
+// An environment the file says nothing about is one the release has no asset for, unless the
+// definition's supported_envs leave it out.
+func TestGenerated_Unlisted(t *testing.T) {
+	t.Parallel()
+	g := &Generated{FromRelease: true, SupportedEnvs: []string{"linux", "darwin/arm64"}}
+	for env, want := range map[[2]string]bool{
+		{"linux", "amd64"}:   true,
+		{"darwin", "arm64"}:  true,
+		{"darwin", "amd64"}:  false,
+		{"windows", "amd64"}: false,
+	} {
+		if got := g.Unlisted(env[0], env[1]); got != want {
+			t.Errorf("%v: got %v", env, got)
+		}
+	}
+	if (&Generated{}).Unlisted("linux", "amd64") {
+		t.Error("entries not picked from a release's list say an environment isn't listed")
+	}
+}

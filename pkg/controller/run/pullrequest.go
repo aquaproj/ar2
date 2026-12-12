@@ -46,7 +46,7 @@ type version struct {
 	// unlisted says that an environment the file says nothing about is one the release has
 	// no asset for: the assets were picked from the release's list, and the definition
 	// names no supported_envs that would leave an environment out on purpose.
-	unlisted bool
+	unlisted func(goos, goarch string) bool
 }
 
 // openPullRequest commits one version and opens a pull request for it.

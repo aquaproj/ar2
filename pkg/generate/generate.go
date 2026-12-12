@@ -400,9 +400,20 @@ func supportedEnvs(base *aquaregistry.PackageInfo) []string {
 	return base.SupportedEnvs
 }
 
-// Unlisted says that an environment the file says nothing about is one the release has no
-// asset for: the assets were picked from the release's list, and the definition names no
-// supported_envs that would leave an environment out on purpose.
-func (g *Generated) Unlisted() bool {
-	return g.FromRelease && len(g.SupportedEnvs) == 0
+// Unlisted says whether an environment the file says nothing about is one the release has no
+// asset for: the assets were picked from the release's list, and the definition's
+// supported_envs, if it has any, take the environment in, so it wasn't left out on purpose.
+func (g *Generated) Unlisted(goos, goarch string) bool {
+	if !g.FromRelease {
+		return false
+	}
+	if len(g.SupportedEnvs) == 0 {
+		return true
+	}
+	for _, env := range g.SupportedEnvs {
+		if env == "all" || env == goos || env == goarch || env == goos+"/"+goarch {
+			return true
+		}
+	}
+	return false
 }
