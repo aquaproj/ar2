@@ -65,3 +65,22 @@ func TestReviewHeadBranchName(t *testing.T) {
 		t.Error("a version's branch can be the review one")
 	}
 }
+
+// The branch adding the environments a version waited for names the package and the version,
+// and no version's branch can be it.
+func TestPendingHeadBranchName(t *testing.T) {
+	t.Parallel()
+	branch := g2.PendingHeadBranchName("1790772767", "v1.2.3")
+	if branch != "ar2_1790772767__pending_v1.2.3" {
+		t.Errorf("got %q", branch)
+	}
+	if g2.IsVersionHeadBranch("1790772767", branch) {
+		t.Error("the branch reads as a version's")
+	}
+	if id, ok := g2.HeadBranchID(branch); !ok || id != "1790772767" {
+		t.Errorf("the branch is %q's", id)
+	}
+	if branch == g2.VersionHeadBranchName("1790772767", "_pending_v1.2.3") {
+		t.Error("a version's branch can be this one")
+	}
+}

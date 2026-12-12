@@ -264,5 +264,19 @@ func TestFilled_refused(t *testing.T) {
 		if got := filled.Excluded[0].Absent; got != tc.absent {
 			t.Errorf("%s: absent is %v", tc.typ, got)
 		}
+		// Either way the asset isn't there now, which is what may change later.
+		if !filled.Excluded[0].Unavailable {
+			t.Errorf("%s: a refused asset isn't said to be unavailable", tc.typ)
+		}
+	}
+}
+
+// A build for another arch is the release's answer, and waiting doesn't change it.
+func TestFilled_wrongArchIsNotUnavailable(t *testing.T) {
+	t.Parallel()
+	filled := &Filled{}
+	filled.wrongArch(&generate.Asset{OS: "linux", Arch: "arm64", Type: "github_release"}, errNotArm64)
+	if len(filled.Excluded) != 1 || filled.Excluded[0].Unavailable {
+		t.Errorf("what went is %+v", filled.Excluded)
 	}
 }

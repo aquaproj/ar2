@@ -81,3 +81,33 @@ func TestDefinition(t *testing.T) {
 		t.Errorf("no top-level repo_name: %v", err)
 	}
 }
+
+// A file that waits for environments is rendered with what it waits for, which the type knows.
+func TestFile_pending(t *testing.T) {
+	t.Parallel()
+	content := `{
+  "published_at": "2026-12-10T23:39:00Z",
+  "pending": {
+    "until": "2026-12-13T23:42:00Z",
+    "environments": [
+      {
+        "os": "linux",
+        "arch": "amd64",
+        "from": "3.50.2",
+        "commands": [
+          "flutter"
+        ]
+      }
+    ]
+  },
+  "assets": []
+}
+`
+	got, err := rewrite.File(content, &aquag2.Config{}, "3.50.3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != content {
+		t.Errorf("(-want +got):\n%s", cmp.Diff(content, got))
+	}
+}

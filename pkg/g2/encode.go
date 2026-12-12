@@ -152,6 +152,20 @@ func WaitingHeadBranchName(id string) string {
 	return HeadBranchName(id) + "_" + waitingSuffix
 }
 
+// pendingInfix comes between the package's head branch and the version in the branch of a
+// version's pull request adding environments it was waiting for. Like waitingSuffix it begins
+// with an underscore that isn't followed by two hex digits, so no version's branch can be one.
+const pendingInfix = "_pending_"
+
+// PendingHeadBranchName returns the branch the pull request adding the environments a
+// published version was waiting for is opened from.
+//
+// One per version: what it changes is that version's file and nothing else, so it waits for
+// no other pull request of the package and none waits for it.
+func PendingHeadBranchName(id, version string) string {
+	return HeadBranchName(id) + "_" + pendingInfix + EncodePackageName(version)
+}
+
 // reviewSuffix ends the branch of the versions left for review. Like waitingSuffix, no
 // encoded version can end a branch this way.
 const reviewSuffix = "_needs-review"

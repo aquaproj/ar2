@@ -57,7 +57,7 @@ func (c *Controller) openReview(ctx context.Context, logger *slog.Logger, def *d
 		return fmt.Errorf("commit registry.json: %w", err)
 	}
 	pr, err := c.g2.CreatePullRequestFrom(ctx, logger, branch, g2.DefaultBranch, title,
-		prBody(versions, contents.unconverted, true, releasesOf(def.config)))
+		prBody(pkgName, versions, contents.unconverted, true, releasesOf(def.config)))
 	if err != nil {
 		return err //nolint:wrapcheck
 	}

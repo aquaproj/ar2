@@ -218,7 +218,7 @@ func TestReviewLostSigning_history(t *testing.T) {
 		{Version: "v1.0.7", Registry: registryOf(signed("linux", "amd64"))},
 	}
 	c.reviewLostSigning(t.Context(), discardLogger(), "volta-cli/volta", generated,
-		[]string{"v2.0.0", "v1.0.8", "v1.0.7"}, map[string]struct{}{"v2.0.0": {}})
+		[]string{"v2.0.0", "v1.0.8", "v1.0.7"}, map[string]struct{}{"v2.0.0": {}}, true)
 	for _, v := range generated {
 		if v.NeedsReview {
 			t.Errorf("%s is left for review: lost %v, gained %v", v.Version, v.LostEnvironments, v.GainedEnvironments)

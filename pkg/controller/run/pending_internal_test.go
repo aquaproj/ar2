@@ -1,0 +1,534 @@
+package run
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	aquag2 "github.com/aquaproj/aqua/v2/pkg/g2"
+	"github.com/aquaproj/ar2/pkg/g2"
+	"github.com/aquaproj/ar2/pkg/generate"
+	"github.com/aquaproj/ar2/pkg/issuemark"
+	"github.com/aquaproj/ar2/pkg/state"
+	"github.com/aquaproj/ar2/pkg/verify"
+	"github.com/google/go-cmp/cmp"
+)
+
+// withFiles gives an asset the commands it installs.
+func withFiles(a *generate.Asset, names ...string) *generate.Asset {
+	for _, name := range names {
+		a.Files = append(a.Files, &generate.File{Name: name})
+	}
+	return a
+}
+
+// refusedFor is an exclusion of the environment whose asset the server refused.
+func refusedFor(os, arch string) *verify.Excluded {
+	return &verify.Excluded{
+		Asset: &generate.Asset{OS: os, Arch: arch, Type: "http"}, Reason: "status code 404", Unavailable: true,
+	}
+}
+
+var genTime = time.Date(2026, 12, 10, 23, 42, 0, 0, time.UTC) //nolint:gochecknoglobals
+
+// A new release missing environments the version before covered, because their assets aren't
+// there yet, waits for them instead of being left for review: flutter 3.50.3 had its macOS
+// build and not yet the Linux and Windows ones.
+func TestCompareAgainst_waits(t *testing.T) {
+	t.Parallel()
+	before := registryOf(
+		withFiles(signed("darwin", "arm64"), "flutter"),
+		withFiles(signed("linux", "amd64"), "flutter"),
+		withFiles(signed("windows", "amd64"), "flutter"),
+	)
+	v := &version{
+		Version:  "3.50.3",
+		Registry: registryOf(withFiles(signed("darwin", "arm64"), "flutter")),
+		Excluded: []*verify.Excluded{refusedFor("linux", "amd64"), refusedFor("windows", "amd64")},
+	}
+	compareAgainst(discardLogger(), "flutter/flutter", v, &comparison{
+		tag: "3.50.2", reg: before, record: true, now: genTime, pkgName: "flutter/flutter",
+	})
+	if v.NeedsReview {
+		t.Errorf("the version is left for review: lost %v", v.LostEnvironments)
+	}
+	want := &aquag2.Pending{
+		Until: "2026-12-13T23:42:00Z",
+		Environments: []*aquag2.PendingEnvironment{
+			{OS: "linux", Arch: "amd64", From: "3.50.2", Commands: []string{"flutter"}},
+			{OS: "windows", Arch: "amd64", From: "3.50.2", Commands: []string{"flutter"}},
+		},
+	}
+	if diff := cmp.Diff(want, v.Registry.Pending); diff != "" {
+		t.Errorf("pending (-want +got):\n%s", diff)
+	}
+	// Nobody is told about them before they have had the time to come.
+	if len(v.Excluded) != 0 {
+		t.Errorf("what the issue says is %+v", v.Excluded)
+	}
+}
+
+// What is there and doesn't work isn't waited for: a build for another arch stays a build for
+// another arch.
+func TestCompareAgainst_unusableIsNotWaited(t *testing.T) {
+	t.Parallel()
+	v := &version{
+		Version:  "v1.1.0",
+		Registry: registryOf(signed("darwin", "arm64")),
+		Excluded: []*verify.Excluded{{
+			Asset: &generate.Asset{OS: "linux", Arch: "arm64"}, Reason: "the executable isn't built for arm64", Absent: true,
+		}},
+	}
+	compareAgainst(discardLogger(), "a/b", v, &comparison{
+		tag: "v1.0.0", reg: registryOf(signed("darwin", "arm64"), signed("linux", "arm64")),
+		record: true, now: genTime, pkgName: "a/b",
+	})
+	if v.Registry.Pending != nil {
+		t.Errorf("the version waits for %+v", v.Registry.Pending)
+	}
+	if !v.NeedsReview || !cmp.Equal(v.LostEnvironments, []string{"linux/arm64"}) {
+		t.Errorf("needs review %v, lost %v", v.NeedsReview, v.LostEnvironments)
+	}
+}
+
+// A version that isn't to be recorded -- filling in the history, a run writing files -- is
+// left for review as before.
+func TestCompareAgainst_notRecorded(t *testing.T) {
+	t.Parallel()
+	v := &version{Version: "v1.1.0", Registry: registryOf(signed("darwin", "arm64"))}
+	compareAgainst(discardLogger(), "a/b", v, &comparison{
+		tag: "v1.0.0", reg: registryOf(signed("darwin", "arm64"), signed("linux", "amd64")), now: genTime,
+	})
+	if v.Registry.Pending != nil || !v.NeedsReview {
+		t.Errorf("pending %+v, needs review %v", v.Registry.Pending, v.NeedsReview)
+	}
+}
+
+// An environment the version before waits for counts as covered by the entry it had before:
+// missing again it is waited for again, from the same version, and come without the signature
+// it had there, the version is left for review. aws/aws-cli's builds come late every release.
+func TestCompareAgainst_carriesWaiting(t *testing.T) {
+	t.Parallel()
+	waitedFor := &waitingEnv{
+		env:   &aquag2.PendingEnvironment{OS: "linux", Arch: "amd64", From: "2.43.6", Commands: []string{"aws"}},
+		entry: withFiles(signed("linux", "amd64", "cosign"), "aws"),
+	}
+	cmpWith := &comparison{
+		tag: "2.43.7", reg: registryOf(signed("darwin", "arm64")), waiting: []*waitingEnv{waitedFor},
+		record: true, now: genTime, pkgName: "aws/aws-cli",
+	}
+
+	again := &version{Version: "2.43.8", Registry: registryOf(signed("darwin", "arm64"))}
+	compareAgainst(discardLogger(), "aws/aws-cli", again, cmpWith)
+	if again.NeedsReview {
+		t.Errorf("the version is left for review: lost %v", again.LostEnvironments)
+	}
+	if again.Registry.Pending == nil || again.Registry.Pending.Environments[0] != waitedFor.env {
+		t.Errorf("the version waits for %+v, not what the one before did", again.Registry.Pending)
+	}
+
+	unsigned := &version{Version: "2.43.8", Registry: registryOf(signed("darwin", "arm64"), signed("linux", "amd64"))}
+	compareAgainst(discardLogger(), "aws/aws-cli", unsigned, cmpWith)
+	if !cmp.Equal(unsigned.LostSigning, []string{"linux/amd64: cosign"}) || !unsigned.NeedsReview {
+		t.Errorf("lost signing %v, needs review %v", unsigned.LostSigning, unsigned.NeedsReview)
+	}
+	if len(unsigned.GainedEnvironments) != 0 {
+		t.Errorf("an environment waited for is counted as gained: %v", unsigned.GainedEnvironments)
+	}
+}
+
+// A release is new for the days its environments are waited for, and a tag when it comes after
+// everything the registry holds.
+func TestNewRelease(t *testing.T) {
+	t.Parallel()
+	now := genTime
+	tests := []struct {
+		name      string
+		v         *version
+		versions  []string
+		existing  map[string]struct{}
+		wantFresh bool
+	}{
+		{
+			name:      "published an hour ago",
+			v:         &version{Version: "v1.0.1", Registry: &aquag2.Registry{PublishedAt: "2026-12-10T22:42:00Z"}},
+			wantFresh: true,
+		},
+		{
+			name: "published a week ago",
+			v:    &version{Version: "v1.0.1", Registry: &aquag2.Registry{PublishedAt: "2026-12-03T22:42:00Z"}},
+		},
+		{
+			name:      "a tag after everything held",
+			v:         &version{Version: "2.43.8", Registry: &aquag2.Registry{}},
+			versions:  []string{"2.43.8", "2.43.7"},
+			existing:  map[string]struct{}{"2.43.7": {}},
+			wantFresh: true,
+		},
+		{
+			name:     "a tag of an older line",
+			v:        &version{Version: "v2.29.30", Registry: &aquag2.Registry{}},
+			versions: []string{"v2.29.30", "v2.34.22"},
+			existing: map[string]struct{}{"v2.34.22": {}},
+		},
+		{
+			name:      "a tag that isn't a version, first in the order",
+			v:         &version{Version: "nightly-b", Registry: &aquag2.Registry{}},
+			versions:  []string{"nightly-b", "nightly-a"},
+			existing:  map[string]struct{}{"nightly-a": {}},
+			wantFresh: true,
+		},
+		{
+			name:     "a tag that isn't a version, filling in the history",
+			v:        &version{Version: "nightly-a", Registry: &aquag2.Registry{}},
+			versions: []string{"nightly-b", "nightly-a"},
+			existing: map[string]struct{}{"nightly-b": {}},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if got := newRelease(tt.v, tt.versions, tt.existing, now); got != tt.wantFresh {
+				t.Errorf("newRelease = %v, want %v", got, tt.wantFresh)
+			}
+		})
+	}
+}
+
+// What the version held is compared with includes the environments it waits for, read from
+// the version they are waited for from; once its until has passed they count as not covered,
+// which a person has been told about already.
+func TestReviewLostSigning_heldWaiting(t *testing.T) {
+	t.Parallel()
+	reg := &fakeRegistry{versions: map[string]*aquag2.Registry{
+		"2.43.6": registryOf(withFiles(signed("linux", "amd64"), "aws")),
+		"2.43.7": {
+			Pending: &aquag2.Pending{
+				Until:        "2026-12-12T00:00:00Z",
+				Environments: []*aquag2.PendingEnvironment{{OS: "linux", Arch: "amd64", From: "2.43.6", Commands: []string{"aws"}}},
+			},
+			Assets: []*generate.Asset{signed("darwin", "arm64")},
+		},
+	}}
+	c := New(ghClient(t), nil, nil, reg, failingAutoMerger{}, nil, nil)
+	generated := []*version{{Version: "2.43.8", Registry: registryOf(signed("darwin", "arm64"))}}
+	cmpWith, ok := c.heldComparison(t.Context(), discardLogger(), "aws/aws-cli", "2.43.7", genTime)
+	if !ok || len(cmpWith.waiting) != 1 {
+		t.Fatalf("readable %v, waiting %+v", ok, cmpWith)
+	}
+	after, ok := c.heldComparison(t.Context(), discardLogger(), "aws/aws-cli", "2.43.7", genTime.Add(3*24*time.Hour))
+	if !ok || len(after.waiting) != 0 {
+		t.Errorf("after the until the environments still count: %+v", after)
+	}
+	c.reviewLostSigning(t.Context(), discardLogger(), "aws/aws-cli", generated,
+		[]string{"2.43.8", "2.43.7", "2.43.6"}, map[string]struct{}{"2.43.7": {}, "2.43.6": {}}, true)
+	if generated[0].NeedsReview {
+		t.Errorf("left for review: lost %v", generated[0].LostEnvironments)
+	}
+}
+
+// The pull request says what is waited for and until when, and carries it as a marker the
+// index can be rebuilt from.
+func TestPrBody_pending(t *testing.T) {
+	t.Parallel()
+	v := &version{Version: "3.50.3", Registry: &aquag2.Registry{Pending: &aquag2.Pending{
+		Until:        "2026-12-13T23:42:00Z",
+		Environments: []*aquag2.PendingEnvironment{{OS: "linux", Arch: "amd64"}},
+	}}}
+	body := prBody("flutter/flutter", []*version{v}, nil, false, releases{})
+	if !strings.Contains(body, "These environments "+g2.PendingPhrase+" 2026-12-13T23:42:00Z:") ||
+		!strings.Contains(body, "- 3.50.3 linux/amd64\n") {
+		t.Errorf("the body doesn't say what is waited for:\n%s", body)
+	}
+	want := []*pendingRecord{{Package: "flutter/flutter", Versions: map[string]string{"3.50.3": "2026-12-13T23:42:00Z"}}}
+	if diff := cmp.Diff(want, parsePendingMarkers(body)); diff != "" {
+		t.Errorf("marker (-want +got):\n%s", diff)
+	}
+	if strings.Contains(prBody("a/b", []*version{{Version: "v1", Registry: &aquag2.Registry{}}}, nil, false, releases{}), "ar2-pending") {
+		t.Error("a version that waits for nothing has a marker")
+	}
+}
+
+// An index lost with the state is rebuilt from the pull requests' markers.
+func TestRebuildPending(t *testing.T) {
+	t.Parallel()
+	reg := &fakeRegistry{descriptions: []string{
+		"Generated by ar2.\n\n<!-- ar2-pending: {\"package\":\"flutter/flutter\",\"versions\":{\"3.50.3\":\"2026-12-13T23:42:00Z\"}} -->\n",
+		"<!-- ar2-pending: {broken -->",
+	}}
+	c := New(ghClient(t), nil, nil, reg, failingAutoMerger{}, nil, nil)
+	s := state.New()
+	c.rebuildPending(t.Context(), discardLogger(), s, genTime)
+	want := map[string]map[string]*state.Waiting{"flutter/flutter": {"3.50.3": {Until: time.Date(2026, 12, 13, 23, 42, 0, 0, time.UTC)}}}
+	if diff := cmp.Diff(want, s.Pending); diff != "" {
+		t.Errorf("index (-want +got):\n%s", diff)
+	}
+}
+
+// A version is let go of once nothing is waited for: its file has no record any more, or it
+// isn't in the registry and no pull request of it is open.
+func TestRetryVersion_letsGo(t *testing.T) {
+	t.Parallel()
+	path := g2.PackageDir(fakeID) + "/" + aquag2.Path("v1.0.0")
+	for name, files := range map[string]map[string]string{
+		"no record":     {"main:" + path: "{\"assets\": []}\n"},
+		"not published": {},
+	} {
+		reg := &fakeRegistry{files: files}
+		c := New(ghClient(t), nil, nil, reg, failingAutoMerger{}, nil, nil)
+		s := state.New()
+		s.Wait("a/b", "v1.0.0", genTime.Add(time.Hour))
+		r := &runState{logger: discardLogger(), input: &Input{State: s}, now: genTime, inFlight: map[string]struct{}{}}
+		c.retryVersion(t.Context(), r, "a/b", "v1.0.0", s.Pending["a/b"]["v1.0.0"])
+		if len(s.Pending) != 0 {
+			t.Errorf("%s: still indexed: %+v", name, s.Pending)
+		}
+	}
+	// One whose pull request is still open is waited for.
+	reg := &fakeRegistry{}
+	c := New(ghClient(t), nil, nil, reg, failingAutoMerger{}, nil, nil)
+	s := state.New()
+	s.Wait("a/b", "v1.0.0", genTime.Add(time.Hour))
+	branch, _ := reg.VersionHeadBranch("a/b", "v1.0.0")
+	r := &runState{logger: discardLogger(), input: &Input{State: s}, now: genTime, inFlight: map[string]struct{}{branch: {}}}
+	c.retryVersion(t.Context(), r, "a/b", "v1.0.0", s.Pending["a/b"]["v1.0.0"])
+	if len(s.Pending) != 1 {
+		t.Error("a version whose pull request is open was let go of")
+	}
+}
+
+// publishedWaiting is the file of a version published for darwin and waiting for linux.
+func publishedWaiting(t *testing.T, until string) *publishedFile {
+	t.Helper()
+	reg := &aquag2.Registry{
+		Pending: &aquag2.Pending{Until: until, Environments: []*aquag2.PendingEnvironment{
+			{OS: "linux", Arch: "amd64", From: "v1.0.0", Commands: []string{"b"}},
+			{OS: "windows", Arch: "amd64", From: "v1.0.0", Commands: []string{"b"}},
+		}},
+		Assets: []*generate.Asset{
+			{OS: "darwin", Arch: "arm64", Type: "http", URL: "https://example.com/b-darwin-arm64.tar.gz", Checksum: "aa"},
+			{OS: "windows", Arch: "arm64", Type: "http", URL: "https://example.com/b-windows-arm64.zip", Checksum: "bb"},
+		},
+	}
+	raw, err := generate.Marshal(reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &publishedFile{path: aquag2.Path("v1.1.0"), raw: string(raw), reg: reg}
+}
+
+// After the until a version that was tried is tried once more for the reason, and one that
+// only reached the registry after it is said without trying; either way it is let go of.
+func TestRetryVersion_expired(t *testing.T) {
+	t.Parallel()
+	file := publishedWaiting(t, "2026-12-10T00:00:00Z")
+	path := g2.PackageDir(fakeID) + "/" + file.path
+	reg := &fakeRegistry{files: map[string]string{"main:" + path: file.raw}}
+	issues := &fakeIssues{}
+	c := New(ghClient(t), nil, nil, reg, failingAutoMerger{}, nil, nil)
+	c.UseIssues(issues, "aquaproj", "aqua-registry-g2")
+	s := state.New()
+	s.Wait("a/b", "v1.1.0", genTime.Add(-time.Hour))
+	r := &runState{logger: discardLogger(), input: &Input{State: s}, now: genTime, inFlight: map[string]struct{}{}}
+	c.retryVersion(t.Context(), r, "a/b", "v1.1.0", s.Pending["a/b"]["v1.1.0"])
+	if len(s.Pending) != 0 {
+		t.Errorf("still indexed: %+v", s.Pending)
+	}
+	if len(issues.created) != 1 {
+		t.Fatalf("%d issues were opened", len(issues.created))
+	}
+	body := *issues.created[0].Body
+	if !strings.Contains(body, "`linux/amd64`: the version was published after 2026-12-10T00:00:00Z") {
+		t.Errorf("the issue doesn't say why:\n%s", body)
+	}
+	records := issuemark.Parse(body)
+	want := []*issuemark.Record{{
+		Kind: issuemark.KindMissingEnvironment, Package: "a/b",
+		Versions: map[string][]string{"v1.1.0": {"linux/amd64", "windows/amd64"}},
+	}}
+	if diff := cmp.Diff(want, records); diff != "" {
+		t.Errorf("record (-want +got):\n%s", diff)
+	}
+}
+
+// An environment a pull request still open adds isn't said when the until passes: that pull
+// request is a person's already.
+func TestExpire_openPullRequest(t *testing.T) {
+	t.Parallel()
+	file := publishedWaiting(t, "2026-12-10T00:00:00Z")
+	path := g2.PackageDir(fakeID) + "/" + file.path
+	reg := &fakeRegistry{files: map[string]string{"main:" + path: file.raw}}
+	branch, _ := reg.PendingHeadBranch("a/b", "v1.1.0")
+	added := withAdded(file.reg, []string{"linux/amd64"}, nil, map[string]*tried{
+		"linux/amd64": {entry: &generate.Asset{OS: "linux", Arch: "amd64", Type: "http"}},
+	})
+	content, err := marshal(added)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg.files[branch+":"+path] = content
+	issues := &fakeIssues{}
+	c := New(ghClient(t), nil, nil, reg, failingAutoMerger{}, nil, nil)
+	c.UseIssues(issues, "aquaproj", "aqua-registry-g2")
+	r := &runState{logger: discardLogger(), input: &Input{State: state.New()}, now: genTime, inFlight: map[string]struct{}{branch: {}}}
+	c.expire(t.Context(), r, discardLogger(), "a/b", "v1.1.0", file, genTime, &state.Waiting{})
+	if len(issues.created) != 1 {
+		t.Fatalf("%d issues were opened", len(issues.created))
+	}
+	body := *issues.created[0].Body
+	if strings.Contains(body, "`linux/amd64`") || !strings.Contains(body, "`windows/amd64`") {
+		t.Errorf("the issue says the wrong environments:\n%s", body)
+	}
+}
+
+// What came is added after the entries already there, which stay the bytes they were, and the
+// record is taken off once nothing is waited for.
+func TestWithAdded(t *testing.T) {
+	t.Parallel()
+	file := publishedWaiting(t, "2026-12-13T23:42:00Z")
+	linux := &generate.Asset{OS: "linux", Arch: "amd64", Type: "http", URL: "https://example.com/b-linux-amd64.tar.gz", Checksum: "cc"}
+	windows := &generate.Asset{OS: "windows", Arch: "amd64", Type: "http", URL: "https://example.com/b-windows-amd64.zip", Checksum: "dd"}
+	results := map[string]*tried{"linux/amd64": {entry: linux}, "windows/amd64": {entry: windows}}
+
+	one := withAdded(file.reg, []string{"linux/amd64"}, nil, results)
+	if diff := cmp.Diff([]*generate.Asset{file.reg.Assets[0], linux, file.reg.Assets[1]}, one.Assets); diff != "" {
+		t.Errorf("entries (-want +got):\n%s", diff)
+	}
+	if diff := cmp.Diff([]*aquag2.PendingEnvironment{file.reg.Pending.Environments[1]}, one.Pending.Environments); diff != "" {
+		t.Errorf("still waited for (-want +got):\n%s", diff)
+	}
+	if len(file.reg.Assets) != 2 || len(file.reg.Pending.Environments) != 2 {
+		t.Error("the published file was changed")
+	}
+
+	all := withAdded(file.reg, []string{"linux/amd64"}, map[string]string{"windows/amd64": "tampered"}, results)
+	if all.Pending != nil {
+		t.Errorf("still waiting for %+v", all.Pending)
+	}
+	if len(all.Assets) != 3 {
+		t.Errorf("entries: %+v", all.Assets)
+	}
+}
+
+// An asset that fails a check of its integrity is taken for one still uploading the first time,
+// unless it is a GitHub release's, which is tried only once its assets have settled. An entry
+// that has to be looked at waits for a pull request already open, which may merge itself.
+func TestSortTries(t *testing.T) {
+	t.Parallel()
+	results := map[string]*tried{
+		"linux/amd64":   {tampered: "the digest doesn't match"},
+		"linux/arm64":   {tampered: "the signature doesn't verify", githubRelease: true},
+		"darwin/arm64":  {entry: &generate.Asset{}},
+		"darwin/amd64":  {entry: &generate.Asset{}, review: []string{"its asset is named unlike the others"}},
+		"windows/amd64": {missing: "status code 404"},
+	}
+	w := &state.Waiting{Failed: map[string]bool{"windows/amd64": true}}
+	got, tampered := sortTries(results, w, false)
+	if !cmp.Equal(got, []string{"darwin/amd64", "darwin/arm64"}) {
+		t.Errorf("got %v", got)
+	}
+	if !cmp.Equal(tampered, map[string]string{"linux/arm64": "the signature doesn't verify"}) {
+		t.Errorf("tampered %v", tampered)
+	}
+	if !cmp.Equal(w.Failed, map[string]bool{"linux/amd64": true}) {
+		t.Errorf("failed %v", w.Failed)
+	}
+	// The second time it is what it says.
+	_, tampered = sortTries(results, w, true)
+	if _, ok := tampered["linux/amd64"]; !ok {
+		t.Errorf("tampered the second time: %v", tampered)
+	}
+	got, _ = sortTries(results, &state.Waiting{}, true)
+	if !cmp.Equal(got, []string{"darwin/arm64"}) {
+		t.Errorf("added to an open pull request: %v", got)
+	}
+}
+
+// recordingAutoMerger remembers what it turned auto-merge on for.
+type recordingAutoMerger struct {
+	ids []string
+}
+
+func (m *recordingAutoMerger) EnableAutoMerge(_ context.Context, id string) error {
+	m.ids = append(m.ids, id)
+	return nil
+}
+
+// The pull request adding what came changes that one file, merges itself, and isn't marked as
+// replacing what is published.
+func TestAddEnvironments(t *testing.T) {
+	t.Parallel()
+	reg, merger, file, content := addLinux(t, nil)
+	for line := range strings.SplitSeq(file.raw, "\n") {
+		if strings.Contains(line, "example.com/b-darwin") && !strings.Contains(content, line) {
+			t.Errorf("an entry already there changed: %q", line)
+		}
+	}
+	if !strings.Contains(content, "b-linux-amd64") {
+		t.Errorf("the file:\n%s", content)
+	}
+	if len(merger.ids) != 1 || len(reg.labels) != 0 {
+		t.Errorf("auto-merge %v, labels %v", merger.ids, reg.labels)
+	}
+	if !strings.Contains(reg.body, "- linux/amd64\n") {
+		t.Errorf("the body:\n%s", reg.body)
+	}
+}
+
+// An entry that has to be looked at leaves the pull request for review.
+func TestAddEnvironments_review(t *testing.T) {
+	t.Parallel()
+	reg, merger, _, _ := addLinux(t, []string{"its asset is named unlike the version's other assets"})
+	if len(merger.ids) != 0 || !cmp.Equal(reg.labels, []string{g2.NeedsReviewLabel}) {
+		t.Errorf("auto-merge %v, labels %v", merger.ids, reg.labels)
+	}
+}
+
+// addLinux adds linux/amd64 to the file publishedWaiting gives, and returns what was committed.
+func addLinux(t *testing.T, review []string) (*fakeRegistry, *recordingAutoMerger, *publishedFile, string) {
+	t.Helper()
+	file := publishedWaiting(t, "2026-12-13T23:42:00Z")
+	reg := &fakeRegistry{}
+	merger := &recordingAutoMerger{}
+	c := New(ghClient(t), nil, nil, reg, failingAutoMerger{}, nil, nil)
+	c.UseAutoMerger(merger)
+	branch, _ := reg.PendingHeadBranch("a/b", "v1.1.0")
+	linux := &tried{
+		entry:  &generate.Asset{OS: "linux", Arch: "amd64", Type: "http", URL: "https://example.com/b-linux-amd64.tar.gz"},
+		review: review,
+	}
+	r := &runState{logger: discardLogger(), input: &Input{State: state.New()}, now: genTime, inFlight: map[string]struct{}{}}
+	c.addEnvironments(t.Context(), r, discardLogger(), "a/b", "v1.1.0", &added{
+		branch: branch, file: file, base: file, got: []string{"linux/amd64"},
+		results: map[string]*tried{"linux/amd64": linux},
+	})
+	if reg.commitBranch != branch || len(reg.committed) != 1 || reg.committed[0].Path != file.path {
+		t.Fatalf("committed %+v to %s", reg.committed, reg.commitBranch)
+	}
+	if _, ok := r.inFlight[branch]; !ok {
+		t.Error("the pull request isn't counted as open")
+	}
+	return reg, merger, file, reg.committed[0].Content
+}
+
+// insertEntry puts the entry where the selection would have, between the entries already
+// there, which keep their order.
+func TestInsertEntry(t *testing.T) {
+	t.Parallel()
+	assets := []*generate.Asset{
+		{OS: "darwin", Arch: "amd64"},
+		{OS: "linux", Arch: "amd64", Variants: map[string]string{"libc": "musl"}},
+	}
+	got := insertEntry(append([]*generate.Asset(nil), assets...), &generate.Asset{OS: "darwin", Arch: "arm64"})
+	got = insertEntry(got, &generate.Asset{OS: "linux", Arch: "amd64", Variants: map[string]string{"libc": "glibc"}})
+	got = insertEntry(got, &generate.Asset{OS: "windows", Arch: "amd64"})
+	want := []string{"darwin/amd64", "darwin/arm64", "linux/amd64/libc=glibc", "linux/amd64/libc=musl", "windows/amd64"}
+	keys := make([]string, len(got))
+	for i, a := range got {
+		keys[i] = assetKey(a)
+	}
+	if !cmp.Equal(keys, want) {
+		t.Errorf("got %v", keys)
+	}
+}

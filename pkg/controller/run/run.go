@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -130,6 +131,9 @@ type Branches interface {
 	IsVersionHeadBranch(pkgName, branch string) bool
 	WaitingHeadBranch(pkgName string) (string, bool)
 	ReviewHeadBranch(pkgName string) (string, bool)
+	// PendingHeadBranch is the branch of a published version's pull request adding the
+	// environments it was waiting for.
+	PendingHeadBranch(pkgName, version string) (string, bool)
 }
 
 // PullRequests is how a run puts what it generated to a person, and how it sees what is
@@ -145,6 +149,10 @@ type PullRequests interface {
 	CreatePullRequestFrom(ctx context.Context, logger *slog.Logger, head, base, title, body string) (*gogithub.PullRequest, error)
 	// Label is how the pull requests waiting for a definition are found together.
 	Label(ctx context.Context, logger *slog.Logger, number int, name string)
+	// PendingDescriptions is the descriptions of the pull requests opened since the time
+	// for versions that wait for environments, which is what the index of them is rebuilt
+	// from when the state is lost.
+	PendingDescriptions(ctx context.Context, since time.Time) ([]string, error)
 }
 
 // GraphQL is the part of GitHub's GraphQL API a run uses.
@@ -294,6 +302,7 @@ func (c *Controller) Run(ctx context.Context, logger *slog.Logger, input *Input)
 		inFlight: inFlight, moved: moved, swept: swept, now: now,
 		taken: map[string]struct{}{},
 	}
+	c.retryPending(ctx, r)
 	if c.runFound(ctx, r) {
 		return r.generated, nil
 	}
@@ -833,10 +842,12 @@ func (t *turn) record(pkg *state.Package, held *holdings, failed map[string]stru
 // publish takes what a package's turn generated to pull requests, or to files when the run
 // opens none, once each version has been compared with the one before it.
 func (c *Controller) publish(ctx context.Context, logger *slog.Logger, input *Input, def *definition, pkgName string, generated []*version, versions []string, existing, inFlight map[string]struct{}) error {
-	c.reviewLostSigning(ctx, logger, pkgName, generated, versions, existing)
+	// A run writing files has nothing to come back to, so it waits for nothing.
+	c.reviewLostSigning(ctx, logger, pkgName, generated, versions, existing, !input.SkipPR)
 	if input.SkipPR {
 		return writeAll(input.OutputDir, pkgName, generated)
 	}
+	noteWaiting(input.State, pkgName, generated)
 	return c.openPullRequests(ctx, logger, def, pkgName, generated, existing, inFlight)
 }
 
@@ -891,38 +902,48 @@ func replacesPublished(versions []*version, existing map[string]struct{}) bool {
 // Each version is compared with the one before it: see before. A package the registry
 // holds nothing of yet has its oldest version in this run stand in for the ones before
 // the rest.
-func (c *Controller) reviewLostSigning(ctx context.Context, logger *slog.Logger, pkgName string, generated []*version, versions []string, existing map[string]struct{}) {
+//
+// record says whether a new release's environments whose assets aren't there yet are waited
+// for rather than left for review: see compare. The versions are compared oldest first, so
+// that one compared with another of this run sees what that one waits for.
+func (c *Controller) reviewLostSigning(ctx context.Context, logger *slog.Logger, pkgName string, generated []*version, versions []string, existing map[string]struct{}, record bool) {
 	if len(existing) == 0 {
 		checkSigning(logger, pkgName, generated, nil)
 		return
 	}
+	now := time.Now()
 	byTag := make(map[string]*version, len(generated))
 	for _, v := range generated {
 		byTag[v.Version] = v
 	}
-	held := map[string]*aquag2.Registry{}
-	for _, v := range generated {
+	held := map[string]*comparison{}
+	for _, v := range slices.Backward(generated) {
 		tag := before(v.Version, versions, existing, byTag)
 		if tag == "" {
 			// The oldest of what is generated, older than anything the registry holds:
 			// there is nothing it came after.
 			continue
 		}
+		waits := record && newRelease(v, versions, existing, now)
 		if g, ok := byTag[tag]; ok {
-			compareWith(logger, pkgName, v, g.Registry)
+			compareAgainst(logger, pkgName, v, &comparison{
+				tag: tag, reg: g.Registry, waiting: g.Waiting, record: waits, now: now, pkgName: pkgName,
+			})
 			continue
 		}
-		reg, ok := held[tag]
+		cmp, ok := held[tag]
 		if !ok {
-			r, readable := c.signingBaseline(ctx, logger, pkgName, tag)
+			r, readable := c.heldComparison(ctx, logger, pkgName, tag, now)
 			if !readable {
 				v.NeedsReview = true
 				continue
 			}
-			reg = r
-			held[tag] = reg
+			cmp = r
+			held[tag] = cmp
 		}
-		compareWith(logger, pkgName, v, reg)
+		withRecord := *cmp
+		withRecord.record = waits
+		compareAgainst(logger, pkgName, v, &withRecord)
 	}
 }
 
@@ -1440,7 +1461,9 @@ func excludedOf(left []*generate.Left, reg *generate.Registry) []*verify.Exclude
 			a := reg.Assets[0]
 			asset.Type, asset.RepoOwner, asset.RepoName, asset.Host = a.Type, a.RepoOwner, a.RepoName, a.Host
 		}
-		out = append(out, &verify.Excluded{Asset: asset, Reason: l.Reason, Absent: l.Absent})
+		// An environment the release has no asset for is one it may upload later; one whose
+		// assets tie has them, and waiting tells nothing apart.
+		out = append(out, &verify.Excluded{Asset: asset, Reason: l.Reason, Absent: l.Absent, Unavailable: l.Absent})
 	}
 	return out
 }

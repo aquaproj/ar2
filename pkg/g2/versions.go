@@ -71,6 +71,12 @@ func (c *Client) ReviewHeadBranch(pkgName string) (string, bool) {
 	return c.ids.ReviewHeadBranch(pkgName)
 }
 
+// PendingHeadBranch is the branch the pull request adding the environments a published
+// version was waiting for is opened from.
+func (c *Client) PendingHeadBranch(pkgName, version string) (string, bool) {
+	return c.ids.PendingHeadBranch(pkgName, version)
+}
+
 // WaitingHeadBranch is the branch the pull request of the package's versions waiting for a
 // definition is opened from.
 func (c *Client) WaitingHeadBranch(pkgName string) (string, bool) {

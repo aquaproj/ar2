@@ -1,0 +1,384 @@
+package run
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"maps"
+	"path"
+	"regexp"
+	"slices"
+	"sort"
+	"strings"
+	"time"
+
+	aquag2 "github.com/aquaproj/aqua/v2/pkg/g2"
+	"github.com/aquaproj/ar2/pkg/g2"
+	"github.com/aquaproj/ar2/pkg/generate"
+	"github.com/aquaproj/ar2/pkg/state"
+	"github.com/aquaproj/ar2/pkg/verify"
+)
+
+// pendingFor is how long the environments a new version was published without are waited
+// for, counted from when the version was generated: the release's other builds are usually
+// uploaded within hours, and a version that is still missing one after this long is told to
+// a person. It is also how recent a release has to be for its missing environments to be
+// waited for at all: an older release whose builds aren't there has stopped uploading them.
+const pendingFor = 72 * time.Hour
+
+// waitingEnv is an environment a version is published without and waits for, with the entry
+// it had in the newest version that had one: what comes for it is compared with that entry.
+type waitingEnv struct {
+	env   *aquag2.PendingEnvironment
+	entry *generate.Asset
+}
+
+// key is the environment as assetKey says it.
+func (w *waitingEnv) key() string {
+	return pendingKey(w.env)
+}
+
+// pendingKey is a pending environment as assetKey says an entry's.
+func pendingKey(env *aquag2.PendingEnvironment) string {
+	return assetKey(&generate.Asset{OS: env.OS, Arch: env.Arch, Variants: env.Variants})
+}
+
+// comparison is the version a generated one is compared with.
+type comparison struct {
+	// tag is that version.
+	tag string
+	reg *aquag2.Registry
+	// waiting are the environments that version waits for and is still waiting for at
+	// now, each with the entry it had before. They count as covered: a package whose
+	// builds always come late -- aws/aws-cli -- waits for them again rather than being
+	// left for review every release.
+	waiting []*waitingEnv
+	// record says whether an environment the version lacks because its asset isn't there
+	// yet is waited for. See waitable.
+	record  bool
+	now     time.Time
+	pkgName string
+}
+
+// view is what the version compared with is taken to cover: its entries, and for each
+// environment it waits for, the entry that environment had before.
+func (cmp *comparison) view() *aquag2.Registry {
+	if len(cmp.waiting) == 0 {
+		return cmp.reg
+	}
+	view := *cmp.reg
+	view.Assets = slices.Clone(cmp.reg.Assets)
+	for _, w := range cmp.waiting {
+		view.Assets = append(view.Assets, w.entry)
+	}
+	return &view
+}
+
+// sources is where each environment the view covers came from, for the version that waits
+// for it to say.
+func (cmp *comparison) sources() map[string]*waitingEnv {
+	out := make(map[string]*waitingEnv, len(cmp.reg.Assets)+len(cmp.waiting))
+	for _, a := range cmp.reg.Assets {
+		out[assetKey(a)] = &waitingEnv{
+			env: &aquag2.PendingEnvironment{
+				OS: a.OS, Arch: a.Arch, Variants: maps.Clone(a.Variants),
+				From: cmp.tag, Commands: commandsOf(a, cmp.pkgName),
+			},
+			entry: a,
+		}
+	}
+	for _, w := range cmp.waiting {
+		// Carried over as it is: the entry it is compared with is still the one the
+		// environment last had.
+		out[w.key()] = w
+	}
+	return out
+}
+
+// commandsOf is the names of the commands an entry installs. An entry naming no file
+// installs the command named after the package, the way aqua reads it.
+func commandsOf(a *generate.Asset, pkgName string) []string {
+	if len(a.Files) == 0 {
+		return []string{path.Base(pkgName)}
+	}
+	out := make([]string, 0, len(a.Files))
+	for _, f := range a.Files {
+		out = append(out, f.Name)
+	}
+	return out
+}
+
+// split takes, out of the environments the version lost, the ones it waits for: what isn't
+// there yet rather than what is there and doesn't work. The rest stay lost, which leaves the
+// version for review as before.
+func (cmp *comparison) split(lost []string, v *version) ([]*waitingEnv, []string) {
+	sources := cmp.sources()
+	var waiting []*waitingEnv
+	var rest []string
+	for _, key := range lost {
+		w, ok := sources[key]
+		if !ok || !waitable(v.Excluded, key) {
+			rest = append(rest, key)
+			continue
+		}
+		waiting = append(waiting, w)
+	}
+	return waiting, rest
+}
+
+// waitable says whether an environment the version doesn't cover is one to wait for: nothing
+// says the release has something for it that doesn't work. An environment left out because
+// its asset is a build for another arch, its archive lacks a file the definition names, or
+// its assets tie is the release's answer, and waiting changes none of it. One the release has
+// no asset for, or whose asset the server refused, may be uploaded later.
+func waitable(excluded []*verify.Excluded, key string) bool {
+	env := platformOf(key)
+	for _, e := range excluded {
+		if !e.Unavailable && e.Environment() == env {
+			return false
+		}
+	}
+	return true
+}
+
+// platformOf is the os/arch of an environment as assetKey says it.
+func platformOf(key string) string {
+	parts := strings.SplitN(key, "/", 3) //nolint:mnd // os, arch and the variants
+	if len(parts) < 2 {                  //nolint:mnd
+		return key
+	}
+	return parts[0] + "/" + parts[1]
+}
+
+// wait records in the version's file the environments it waits for, until pendingFor from
+// now, and takes them out of what the issue about environments left out says: nobody is told
+// about an environment before it has had the time to come.
+func (v *version) wait(waiting []*waitingEnv, now time.Time) {
+	if len(waiting) == 0 {
+		return
+	}
+	sort.Slice(waiting, func(i, j int) bool { return waiting[i].key() < waiting[j].key() })
+	envs := make([]*aquag2.PendingEnvironment, 0, len(waiting))
+	platforms := make(map[string]struct{}, len(waiting))
+	for _, w := range waiting {
+		envs = append(envs, w.env)
+		platforms[platformOf(w.key())] = struct{}{}
+	}
+	v.Registry.Pending = &aquag2.Pending{
+		Until:        now.Add(pendingFor).UTC().Format(time.RFC3339),
+		Environments: envs,
+	}
+	v.Waiting = waiting
+	v.Excluded = slices.DeleteFunc(v.Excluded, func(e *verify.Excluded) bool {
+		_, ok := platforms[e.Environment()]
+		return ok && e.Unavailable
+	})
+}
+
+// newRelease says whether the version is a new release, whose missing environments are waited
+// for. A release whose time of publishing is known is new for pendingFor after it. One that
+// is a tag says nothing about when, so it is new when it comes after every version the
+// registry holds; filling in the history isn't, and an asset renamed in an old release never
+// turns up however long it is waited for.
+func newRelease(v *version, versions []string, existing map[string]struct{}, now time.Time) bool {
+	if v.Registry.PublishedAt != "" {
+		published, err := time.Parse(time.RFC3339, v.Registry.PublishedAt)
+		if err != nil {
+			return false
+		}
+		return now.Sub(published) <= pendingFor
+	}
+	return newerThanHeld(v.Version, versions, existing)
+}
+
+// newerThanHeld says whether the tag comes after every version the registry holds, ordered
+// the way the version a generated one is compared with is chosen: see before.
+func newerThanHeld(tag string, versions []string, existing map[string]struct{}) bool {
+	if prefix, number := splitVersion(tag); number != nil {
+		compared := false
+		for held := range existing {
+			p, n := splitVersion(held)
+			if n == nil || p != prefix {
+				continue
+			}
+			compared = true
+			if !n.LessThan(number) {
+				return false
+			}
+		}
+		if compared {
+			return true
+		}
+	}
+	i := slices.Index(versions, tag)
+	if i < 0 {
+		return false
+	}
+	for _, newer := range versions[:i] {
+		if _, ok := existing[newer]; ok {
+			return false
+		}
+	}
+	return true
+}
+
+// heldComparison reads the version the registry holds that a generated one is compared with,
+// and the entries of the environments it is still waiting for. It says false when any of
+// that couldn't be read, which leaves the version for review as an unreadable version
+// compared with does.
+func (c *Controller) heldComparison(ctx context.Context, logger *slog.Logger, pkgName, tag string, now time.Time) (*comparison, bool) {
+	reg, ok := c.signingBaseline(ctx, logger, pkgName, tag)
+	if !ok {
+		return nil, false
+	}
+	if reg == nil {
+		// The version isn't there after all: compared with nothing, it is compared with an
+		// empty file, which is what it was before.
+		reg = &aquag2.Registry{}
+	}
+	cmp := &comparison{tag: tag, reg: reg, now: now, pkgName: pkgName}
+	if !waitingAt(reg.Pending, now) {
+		return cmp, true
+	}
+	entries := map[string]*aquag2.Registry{}
+	for _, env := range reg.Pending.Environments {
+		from, ok := entries[env.From]
+		if !ok {
+			r, readable := c.signingBaseline(ctx, logger, pkgName, env.From)
+			if !readable {
+				return nil, false
+			}
+			from = r
+			entries[env.From] = r
+		}
+		entry := entryFor(from, pendingKey(env))
+		if entry == nil {
+			logger.Warn("the version an environment is waited for from has no entry for it, so it counts as not covered",
+				"package", pkgName, "version", tag, "from", env.From, "environment", pendingKey(env))
+			continue
+		}
+		cmp.waiting = append(cmp.waiting, &waitingEnv{env: env, entry: entry})
+	}
+	return cmp, true
+}
+
+// waitingAt says whether the record is still waited for at the time: after its until it is
+// left in the file and means nothing.
+func waitingAt(p *aquag2.Pending, now time.Time) bool {
+	if p == nil || len(p.Environments) == 0 {
+		return false
+	}
+	until, err := time.Parse(time.RFC3339, p.Until)
+	if err != nil {
+		return false
+	}
+	return now.Before(until)
+}
+
+// entryFor is the file's entry for the environment, or nil.
+func entryFor(reg *aquag2.Registry, key string) *generate.Asset {
+	if reg == nil {
+		return nil
+	}
+	for _, a := range reg.Assets {
+		if assetKey(a) == key {
+			return a
+		}
+	}
+	return nil
+}
+
+// pendingLines says which environments each version waits for, grouped by until.
+func pendingLines(versions []*version) map[string][]string {
+	out := map[string][]string{}
+	for _, v := range versions {
+		if v.Registry == nil || v.Registry.Pending == nil {
+			continue
+		}
+		for _, env := range v.Registry.Pending.Environments {
+			out[v.Registry.Pending.Until] = append(out[v.Registry.Pending.Until], v.Version+" "+pendingKey(env))
+		}
+	}
+	return out
+}
+
+// writePending says which environments the versions are published without for now, and
+// records it as a marker, for the state to be rebuilt from should it be lost: see
+// pendingMarker.
+func writePending(b *strings.Builder, pkgName string, versions []*version) {
+	lines := pendingLines(versions)
+	if len(lines) == 0 {
+		return
+	}
+	deadlines := slices.Sorted(maps.Keys(lines))
+	for _, until := range deadlines {
+		writeLost(b, lines[until],
+			"These environments "+g2.PendingPhrase+" "+until+":",
+			"The release has no asset for them yet, or the server refused it. The versions are published "+
+				"for the environments that are, and ar2 adds each of these in a pull request of its own once "+
+				"its asset is there. One still missing at the time above is said in an issue.")
+	}
+	if marker, err := pendingMarker(pkgName, versions); err == nil {
+		b.WriteString("\n" + marker + "\n")
+	}
+}
+
+// pendingRecord is what a pull request's marker says about the versions that wait for
+// environments.
+type pendingRecord struct {
+	Package string `json:"package"`
+	// Versions is each version's until.
+	Versions map[string]string `json:"versions"`
+}
+
+const pendingMarkerPrefix = "<!-- ar2-pending: "
+
+var pendingMarkerPattern = regexp.MustCompile(`<!-- ar2-pending: (\{.*?\}) -->`)
+
+// pendingMarker renders the versions that wait for environments as a comment the rendered
+// description doesn't show.
+func pendingMarker(pkgName string, versions []*version) (string, error) {
+	r := &pendingRecord{Package: pkgName, Versions: map[string]string{}}
+	for _, v := range versions {
+		if v.Registry != nil && v.Registry.Pending != nil {
+			r.Versions[v.Version] = v.Registry.Pending.Until
+		}
+	}
+	b, err := json.Marshal(r)
+	if err != nil {
+		return "", fmt.Errorf("marshal the versions that wait: %w", err)
+	}
+	return pendingMarkerPrefix + string(b) + " -->", nil
+}
+
+// parsePendingMarkers reads every record a description holds, skipping one that can't be read.
+func parsePendingMarkers(text string) []*pendingRecord {
+	var out []*pendingRecord
+	for _, m := range pendingMarkerPattern.FindAllStringSubmatch(text, -1) {
+		r := &pendingRecord{}
+		if err := json.Unmarshal([]byte(m[1]), r); err != nil || r.Package == "" {
+			continue
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+// noteWaiting indexes the versions that wait for environments, for the runs that try them
+// again.
+func noteWaiting(s *state.State, pkgName string, versions []*version) {
+	if s == nil {
+		return
+	}
+	for _, v := range versions {
+		if v.Registry == nil || v.Registry.Pending == nil {
+			continue
+		}
+		until, err := time.Parse(time.RFC3339, v.Registry.Pending.Until)
+		if err != nil {
+			continue
+		}
+		s.Wait(pkgName, v.Version, until)
+	}
+}
