@@ -398,18 +398,13 @@ func (c *Controller) holdOpen(ctx context.Context, logger *slog.Logger, a *added
 }
 
 // addedSince is what the file adds to the published one: the environments the published one
-// waits for that the file no longer does, apart from those no longer waited for.
+// waits for that the file has an entry for. One an earlier try stopped waiting for, its asset
+// failing a check, has none.
 func addedSince(published, reg *aquag2.Registry, tampered map[string]string) []string {
-	still := map[string]bool{}
-	if reg.Pending != nil {
-		for _, env := range reg.Pending.Environments {
-			still[pendingKey(env)] = true
-		}
-	}
 	var out []string
 	for _, env := range published.Pending.Environments {
 		key := pendingKey(env)
-		if _, ok := tampered[key]; !ok && !still[key] {
+		if _, ok := tampered[key]; !ok && pickEntry(reg.Assets, env) != nil {
 			out = append(out, key)
 		}
 	}

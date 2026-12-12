@@ -825,3 +825,20 @@ func TestRetryVersion_timing(t *testing.T) {
 		t.Errorf("tried %d times, last try %v", calls, w.LastTry)
 	}
 }
+
+// What a branch adds is what it has entries for: an environment an earlier try stopped waiting
+// for has none, and isn't said to be added.
+func TestAddedSince(t *testing.T) {
+	t.Parallel()
+	published := &aquag2.Registry{Pending: &aquag2.Pending{Environments: []*aquag2.PendingEnvironment{
+		{OS: "linux", Arch: "amd64"}, {OS: "linux", Arch: "arm64"}, {OS: "windows", Arch: "amd64"}, {OS: "darwin", Arch: "amd64"},
+	}}}
+	branch := &aquag2.Registry{
+		Pending: &aquag2.Pending{Environments: []*aquag2.PendingEnvironment{{OS: "darwin", Arch: "amd64"}}},
+		Assets:  []*generate.Asset{{OS: "linux", Arch: "amd64"}, {OS: "windows", Arch: "amd64"}},
+	}
+	got := addedSince(published, branch, map[string]string{"windows/amd64": "the digest doesn't match"})
+	if !cmp.Equal(got, []string{"linux/amd64"}) {
+		t.Errorf("got %v", got)
+	}
+}
