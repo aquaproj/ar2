@@ -117,6 +117,13 @@ func TestRead(t *testing.T) {
 			assets:  1,
 		},
 		{
+			// A version that waits for environments says so, which aqua reads.
+			name: "a registry waiting for environments",
+			content: `{"pending":{"until":"2026-12-13T23:42:00Z","environments":[{"os":"linux","arch":"amd64",` +
+				`"from":"v1.0.0","commands":["foo"]}]},"assets":[{"os":"darwin","arch":"arm64","type":"github_release"}]}`,
+			assets: 1,
+		},
+		{
 			// aqua would ignore the field, so the entry wouldn't mean what the file
 			// says it does.
 			name:    "a field aqua doesn't read",

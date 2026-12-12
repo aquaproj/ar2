@@ -176,13 +176,32 @@ func checkSigning(logger *slog.Logger, pkgName string, versions []*version, base
 // an asset named unlike the rest. A platform gained with an asset named like the rest is
 // recorded, to be said in the pull request, and merges.
 func compareWith(logger *slog.Logger, pkgName string, v *version, before *aquag2.Registry) {
+	compareAgainst(logger, pkgName, v, &comparison{reg: before, pkgName: pkgName})
+}
+
+// compareAgainst is compareWith against what the version before covers, the environments it waits
+// for included. An environment the version lacks because its asset isn't there yet is waited
+// for rather than left for review, when the comparison says to record it.
+func compareAgainst(logger *slog.Logger, pkgName string, v *version, cmp *comparison) {
+	before := cmp.view()
 	if lost := lostSigning(before, v.Registry); len(lost) > 0 {
 		logger.Warn("this version can be verified with less than the one before it",
 			"package", pkgName, "version", v.Version, "lost", strings.Join(lost, ", "))
 		v.NeedsReview = true
 		v.LostSigning = lost
 	}
-	if lost := lostEnvironments(before, v.Registry); len(lost) > 0 {
+	lost := lostEnvironments(before, v.Registry)
+	if cmp.record && len(lost) > 0 {
+		var waiting []*waitingEnv
+		waiting, lost = cmp.split(lost, v)
+		if len(waiting) > 0 {
+			v.wait(waiting, cmp.now)
+			logger.Info("this version is published without environments whose assets aren't there yet, and waits for them",
+				"package", pkgName, "version", v.Version, "until", v.Registry.Pending.Until,
+				"environments", strings.Join(waitingKeys(waiting), ", "))
+		}
+	}
+	if len(lost) > 0 {
 		logger.Warn("this version covers fewer environments than the one before it",
 			"package", pkgName, "version", v.Version, "lost", strings.Join(lost, ", "))
 		v.NeedsReview = true
@@ -199,6 +218,15 @@ func compareWith(logger *slog.Logger, pkgName string, v *version, before *aquag2
 			v.StrangerEnvironments = strangers
 		}
 	}
+}
+
+// waitingKeys is the environments waited for, as assetKey says them.
+func waitingKeys(waiting []*waitingEnv) []string {
+	out := make([]string, len(waiting))
+	for i, w := range waiting {
+		out[i] = w.key()
+	}
+	return out
 }
 
 // strangerEnvironments returns the gained platforms whose asset is named unlike every

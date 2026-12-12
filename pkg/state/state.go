@@ -50,6 +50,58 @@ type State struct {
 	// repository a package records, so once that is the new one GitHub says nothing has
 	// changed.
 	Renamed map[string]string `json:"renamed,omitempty"`
+	// Pending indexes the versions published without environments whose assets weren't
+	// there yet, by package and version, so that a run finds what to try again without
+	// reading every file: see Waiting. What each version waits for is read from the file
+	// on the default branch, which is what says it.
+	//
+	// It is not omitempty. Nil is a state that never had it -- one written before it
+	// existed, or built from scratch after the state was lost -- and the run rebuilds it
+	// from the pull requests that recorded the versions; an empty index is one that holds
+	// nothing.
+	Pending map[string]map[string]*Waiting `json:"pending"`
+}
+
+// Waiting is what a run knows of a version that waits for environments.
+type Waiting struct {
+	// Until is the record's until. A version stays in the index after it, until a run has
+	// told a person about what didn't come.
+	Until time.Time `json:"until"`
+	// LastTry is when a run last tried the environments again. Zero is never, which a
+	// version not on the default branch yet is.
+	LastTry time.Time `json:"last_try,omitzero"`
+	// Failed are the environments, as os/arch with their variants, whose asset of a type
+	// other than github_release was there and failed a check of its integrity on the last
+	// try. A server can serve an upload halfway through, so a first failure is taken for
+	// the asset not being there yet, and a second one for what it says.
+	Failed map[string]bool `json:"failed,omitempty"`
+}
+
+// Wait indexes a version that waits for environments until the time. A version generated
+// again starts over.
+//
+// A state without an index indexes nothing: it is rebuilt from the pull requests, which find
+// this version too, and an index started here would read as one that needs no rebuilding.
+func (s *State) Wait(pkgName, version string, until time.Time) {
+	if s.Pending == nil {
+		return
+	}
+	if s.Pending[pkgName] == nil {
+		s.Pending[pkgName] = map[string]*Waiting{}
+	}
+	s.Pending[pkgName][version] = &Waiting{Until: until}
+}
+
+// Forget takes a version out of the index.
+func (s *State) Forget(pkgName, version string) {
+	versions, ok := s.Pending[pkgName]
+	if !ok {
+		return
+	}
+	delete(versions, version)
+	if len(versions) == 0 {
+		delete(s.Pending, pkgName)
+	}
 }
 
 // Rename records that a package is held under another name now, and moves what is known
@@ -67,6 +119,10 @@ func (s *State) Rename(from, to string) {
 		pkg.RepoOwner, pkg.RepoName = owner, name
 	}
 	s.Packages[to] = pkg
+	if versions, ok := s.Pending[from]; ok {
+		delete(s.Pending, from)
+		s.Pending[to] = versions
+	}
 	if s.Renamed == nil {
 		s.Renamed = map[string]string{}
 	}

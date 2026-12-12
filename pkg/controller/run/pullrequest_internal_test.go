@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	aquaregistry "github.com/aquaproj/aqua/v2/pkg/config/registry"
 	aquag2 "github.com/aquaproj/aqua/v2/pkg/g2"
@@ -30,6 +31,44 @@ type fakeRegistry struct {
 	labels []string
 	// waiting says the last commit left the list of versions alone.
 	waiting bool
+	// versions are what Version answers, by version: the files on the default branch.
+	versions map[string]*aquag2.Registry
+	// files are what File answers, by "<ref>:<path>".
+	files map[string]string
+	// descriptions are what PendingDescriptions answers.
+	descriptions []string
+	// body is the description of the last pull request opened from a branch of its own.
+	body string
+	// addedAt is what AddedAt answers, by path.
+	addedAt map[string]time.Time
+	// open are the pull requests PullRequestFrom answers, by branch, and edited the
+	// descriptions given them.
+	open   map[string]*gogithub.PullRequest
+	edited map[int]string
+	closed []int
+	// config is the package's definition.
+	config *aquag2.Config
+}
+
+func (f *fakeRegistry) AddedAt(_ context.Context, path string) (time.Time, error) {
+	return f.addedAt[path], nil
+}
+
+func (f *fakeRegistry) PullRequestFrom(_ context.Context, branch string) (*gogithub.PullRequest, error) {
+	return f.open[branch], nil
+}
+
+func (f *fakeRegistry) ClosePullRequest(_ context.Context, number int) error {
+	f.closed = append(f.closed, number)
+	return nil
+}
+
+func (f *fakeRegistry) EditPullRequestBody(_ context.Context, number int, body string) error {
+	if f.edited == nil {
+		f.edited = map[int]string{}
+	}
+	f.edited[number] = body
+	return nil
 }
 
 // fakeID is the id whatever package a test is about is held under. What the tests check is
@@ -72,10 +111,10 @@ func (f *fakeRegistry) PackageBase(_ context.Context, _ string) (string, error) 
 	return "base-sha", nil
 }
 
-// Version is never asked for: these tests generate for a package the repository
-// holds nothing of, so there is no earlier version to compare the signing against.
-func (f *fakeRegistry) Version(_ context.Context, _, _ string) (*aquag2.Registry, error) {
-	return nil, nil //nolint:nilnil
+// Version is the file of the version on the default branch, and nil for one the test gave
+// none of.
+func (f *fakeRegistry) Version(_ context.Context, _, version string) (*aquag2.Registry, error) {
+	return f.versions[version], nil
 }
 
 // Config is never asked for: these tests pass the definition in, so that they see
@@ -85,12 +124,20 @@ func (f *fakeRegistry) RegistryConfig(_ context.Context, _ string) (*g2.Registry
 }
 
 func (f *fakeRegistry) Config(_ context.Context, _ string) (*aquag2.Config, error) {
-	return nil, nil //nolint:nilnil
+	return f.config, nil
 }
 
-// File is never asked for: nothing here regenerates a version the branch holds.
-func (f *fakeRegistry) File(_ context.Context, _, _ string) (string, error) {
-	return "", nil
+// File is the file the test gave for the ref and path, and "" for any other.
+func (f *fakeRegistry) File(_ context.Context, ref, path string) (string, error) {
+	return f.files[ref+":"+path], nil
+}
+
+func (f *fakeRegistry) PendingHeadBranch(_, version string) (string, bool) {
+	return g2.PendingHeadBranchName(fakeID, version), true
+}
+
+func (f *fakeRegistry) PendingDescriptions(_ context.Context, _ time.Time) ([]string, error) {
+	return f.descriptions, nil
 }
 
 func (f *fakeRegistry) CommitPackage(_ context.Context, _ *slog.Logger, _, branch, _, _ string, files []*g2.File) error {
@@ -127,8 +174,9 @@ func (f *fakeRegistry) Label(_ context.Context, _ *slog.Logger, _ int, name stri
 }
 
 // CreatePullRequestFrom is what a version waiting for a definition is opened with.
-func (f *fakeRegistry) CreatePullRequestFrom(_ context.Context, _ *slog.Logger, head, _, _, _ string) (*gogithub.PullRequest, error) {
+func (f *fakeRegistry) CreatePullRequestFrom(_ context.Context, _ *slog.Logger, head, _, _, body string) (*gogithub.PullRequest, error) {
 	f.fromBranch = head
+	f.body = body
 	f.created++
 	return &gogithub.PullRequest{Number: new(2), NodeID: new("node")}, nil
 }
@@ -232,7 +280,7 @@ func TestOpenPullRequest_paths(t *testing.T) {
 
 func TestPRBodyReason(t *testing.T) {
 	t.Parallel()
-	body := prBody([]*version{{Version: "v1.18.32"}}, []string{`Version in ["v0.1.84", "v0.1.92"]`},
+	body := prBody("a/package", []*version{{Version: "v1.18.32"}}, []string{`Version in ["v0.1.84", "v0.1.92"]`},
 		true, releases{})
 	for _, want := range []string{"v1.18.32", "couldn't be turned into boundaries", `Version in ["v0.1.84", "v0.1.92"]`, "Auto-merge is off. What it is waiting on is above."} {
 		if !strings.Contains(body, want) {
@@ -248,7 +296,7 @@ func TestPRBodyReason(t *testing.T) {
 // gained with assets named like it, and only it keeps the pull request from merging.
 func TestPRBodyGained(t *testing.T) {
 	t.Parallel()
-	body := prBody([]*version{{
+	body := prBody("a/package", []*version{{
 		Version:              "v4.0.0",
 		NeedsReview:          true,
 		GainedEnvironments:   []string{"darwin/amd64", "linux/arm64"},

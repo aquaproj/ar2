@@ -1,7 +1,11 @@
 package state_test
 
 import (
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/aquaproj/ar2/pkg/state"
 )
@@ -61,5 +65,67 @@ func TestState_Rename_unknown(t *testing.T) {
 	s.Rename("a/a", "b/b")
 	if len(s.Packages) != 0 || len(s.Renamed) != 0 {
 		t.Errorf("got %+v and %+v", s.Packages, s.Renamed)
+	}
+}
+
+// A version indexed again starts over, one taken out leaves nothing behind, and a renamed
+// package keeps what it waits for.
+func TestState_Wait(t *testing.T) {
+	t.Parallel()
+	s := state.New()
+	if s.Pending != nil {
+		t.Fatal("a state built from scratch has an index, so it is never rebuilt")
+	}
+	s.Wait("sst/opencode", "v1.0.0", time.Now())
+	if s.Pending != nil {
+		t.Fatal("a state without an index started one, so it is never rebuilt")
+	}
+	s.Pending = map[string]map[string]*state.Waiting{}
+	until := time.Date(2026, 12, 13, 23, 42, 0, 0, time.UTC)
+	s.Wait("sst/opencode", "v1.0.0", until)
+	s.Pending["sst/opencode"]["v1.0.0"].LastTry = until.Add(-time.Hour)
+	s.Wait("sst/opencode", "v1.0.0", until.Add(time.Hour))
+	if got := s.Pending["sst/opencode"]["v1.0.0"]; !got.LastTry.IsZero() || !got.Until.Equal(until.Add(time.Hour)) {
+		t.Errorf("indexed again: %+v", got)
+	}
+	s.Packages["sst/opencode"] = &state.Package{}
+	s.Rename("sst/opencode", "anomalyco/opencode")
+	if _, ok := s.Pending["anomalyco/opencode"]["v1.0.0"]; !ok {
+		t.Errorf("the renamed package's index: %+v", s.Pending)
+	}
+	s.Forget("anomalyco/opencode", "v1.0.0")
+	if s.Pending == nil || len(s.Pending) != 0 {
+		t.Errorf("after forgetting: %+v", s.Pending)
+	}
+}
+
+// An empty index is written as one, so that reading it back doesn't rebuild it; a state
+// written before the index existed reads as having none.
+func TestState_PendingJSON(t *testing.T) {
+	t.Parallel()
+	s := state.New()
+	s.Pending = map[string]map[string]*state.Waiting{}
+	path := filepath.Join(t.TempDir(), "state.json")
+	if err := state.Write(path, s); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	got, err := state.Read(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Pending == nil {
+		t.Error("an empty index read back as none")
+	}
+	old, err := state.Read(strings.NewReader(`{"schema_version":"0.1.0","packages":{}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if old.Pending != nil {
+		t.Error("a state without an index reads as having one")
 	}
 }

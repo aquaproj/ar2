@@ -68,6 +68,11 @@ type Excluded struct {
 	// is a 404, or what it has for the arch is a build for another. No definition gives the
 	// environment back, so there is nothing for a person to do about it.
 	Absent bool
+	// Unavailable is the asset not being there now: the server refused it with a 4xx other
+	// than 429, or the release's list of assets has nothing for the environment. A release
+	// uploads some builds after others, so it may be there later, which a build for another
+	// arch or an archive without the file the definition names won't.
+	Unavailable bool
 }
 
 // Environment is the environment the entry was for.
@@ -243,6 +248,16 @@ func (v *Verifier) signedOnly(ctx context.Context, logger *slog.Logger, pkgName,
 	}
 }
 
+// EmulateFrom gives each arm64 entry whose build turned out to be 32-bit ARM the amd64 entry of
+// its OS among others, and returns the entries that makes. It is emulate for an entry completed
+// on its own, after the version: the amd64 entry it takes is one already checked and published.
+func (f *Filled) EmulateFrom(logger *slog.Logger, others []*generate.Asset) []*generate.Asset {
+	n := len(others)
+	kept := f.emulate(logger, slices.Clone(others))
+	f.arm32 = nil
+	return kept[n:]
+}
+
 // nothingFor records an environment the release has nothing for: its asset refused, or a
 // build for another arch.
 func (f *Filled) nothingFor(logger *slog.Logger, asset *generate.Asset, err error) {
@@ -327,11 +342,8 @@ func (f *Filled) absent(asset *generate.Asset, reason string) {
 // be the definition being wrong for the version -- tailscale, vault, and racket's
 // downloads were -- and that is a person's to fix.
 func (f *Filled) refused(asset *generate.Asset, reason string) {
-	if asset.Type == "github_release" {
-		f.absent(asset, reason)
-		return
-	}
-	f.exclude(asset, reason)
+	e := &Excluded{Asset: asset, Reason: reason, Absent: asset.Type == "github_release", Unavailable: true}
+	f.Excluded = append(f.Excluded, e)
 }
 
 // fillByExtracting extracts the asset, resolves its files, and records the checksum. It
