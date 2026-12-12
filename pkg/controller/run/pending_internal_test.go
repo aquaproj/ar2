@@ -344,7 +344,7 @@ func TestRetryVersion_expired(t *testing.T) {
 	reg := &fakeRegistry{files: map[string]string{"main:" + path: file.raw}, addedAt: map[string]time.Time{path: genTime}}
 	issues := &fakeIssues{}
 	c := New(ghClient(t), nil, nil, reg, failingAutoMerger{}, nil, nil)
-	c.UseIssues(issues, "aquaproj", "aqua-registry-g2")
+	c.UseIssues(issues, nil, "aquaproj", "aqua-registry-g2")
 	s := indexedState()
 	s.Wait("a/b", "v1.1.0", genTime.Add(-time.Hour))
 	r := &runState{logger: discardLogger(), input: &Input{State: s}, now: genTime, inFlight: map[string]struct{}{}}
@@ -362,7 +362,8 @@ func TestRetryVersion_expired(t *testing.T) {
 	records := issuemark.Parse(body)
 	want := []*issuemark.Record{{
 		Kind: issuemark.KindMissingEnvironment, Package: "a/b",
-		Versions: map[string][]string{"v1.1.0": {"linux/amd64", "windows/amd64"}},
+		Versions:     map[string][]string{"v1.1.0": {"linux/amd64", "windows/amd64"}},
+		Environments: map[string][]string{"v1.1.0": {"linux/amd64", "windows/amd64"}},
 	}}
 	if diff := cmp.Diff(want, records); diff != "" {
 		t.Errorf("record (-want +got):\n%s", diff)
@@ -387,7 +388,7 @@ func TestExpire_openPullRequest(t *testing.T) {
 	reg.files[branch+":"+path] = content
 	issues := &fakeIssues{}
 	c := New(ghClient(t), nil, nil, reg, failingAutoMerger{}, nil, nil)
-	c.UseIssues(issues, "aquaproj", "aqua-registry-g2")
+	c.UseIssues(issues, nil, "aquaproj", "aqua-registry-g2")
 	r := &runState{logger: discardLogger(), input: &Input{State: state.New()}, now: genTime, inFlight: map[string]struct{}{branch: {}}}
 	c.expire(t.Context(), r, discardLogger(), "a/b", "v1.1.0", file, genTime)
 	if len(issues.created) != 1 {
@@ -581,7 +582,7 @@ func TestExpire_triedOnceMore(t *testing.T) {
 	reg := &fakeRegistry{addedAt: map[string]time.Time{path: time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)}}
 	issues := &fakeIssues{}
 	c := New(ghClient(t), nil, nil, reg, failingAutoMerger{}, nil, nil)
-	c.UseIssues(issues, "aquaproj", "aqua-registry-g2")
+	c.UseIssues(issues, nil, "aquaproj", "aqua-registry-g2")
 	calls := 0
 	c.try = fakeTry(map[string]*tried{
 		"linux/amd64":   {unusable: "the executable isn't built for amd64"},
@@ -619,7 +620,7 @@ func TestRetryVersion_expiryNotSaid(t *testing.T) {
 	path := g2.PackageDir(fakeID) + "/" + file.path
 	reg := &fakeRegistry{files: map[string]string{"main:" + path: file.raw}, addedAt: map[string]time.Time{path: genTime}}
 	c := New(ghClient(t), nil, nil, reg, failingAutoMerger{}, nil, nil)
-	c.UseIssues(&failingIssues{}, "aquaproj", "aqua-registry-g2")
+	c.UseIssues(&failingIssues{}, nil, "aquaproj", "aqua-registry-g2")
 	s := indexedState()
 	s.Wait("a/b", "v1.1.0", genTime.Add(-time.Hour))
 	r := &runState{logger: discardLogger(), input: &Input{State: s}, now: genTime, inFlight: map[string]struct{}{}}
@@ -731,7 +732,7 @@ func TestAddEnvironments_tampered(t *testing.T) {
 	issues := &fakeIssues{}
 	merger := &recordingAutoMerger{}
 	c := New(ghClient(t), nil, nil, reg, failingAutoMerger{}, nil, nil)
-	c.UseIssues(issues, "aquaproj", "aqua-registry-g2")
+	c.UseIssues(issues, nil, "aquaproj", "aqua-registry-g2")
 	c.UseAutoMerger(merger)
 	branch, _ := reg.PendingHeadBranch("a/b", "v1.1.0")
 	r := &runState{logger: discardLogger(), input: &Input{State: state.New()}, now: genTime, inFlight: map[string]struct{}{}}

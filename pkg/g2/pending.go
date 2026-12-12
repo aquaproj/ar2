@@ -3,6 +3,8 @@ package g2
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 	"time"
 
 	gogithub "github.com/google/go-github/v93/github"
@@ -12,29 +14,45 @@ import (
 // waits for environments, which is what PendingDescriptions searches for.
 const PendingPhrase = "aren't available yet; ar2 retries them until"
 
-// PendingDescriptions is the descriptions of the pull requests opened since the time that
-// say a version waits for environments, open or not.
+// PendingDescriptions is the descriptions of the pull requests that say a version waits for
+// environments, of every one opened or merged since the time and every one still open,
+// however long ago it was opened: a version whose pull request waited days for a review
+// still has to be told about once it merges.
 //
 // It is how what a run tries again is found when the state that indexed it is lost: the
 // descriptions carry the versions, and the files on the default branch say the rest. The
 // search is one request a page where reading the commits of the days the versions wait would
 // be one a commit.
 func (c *Client) PendingDescriptions(ctx context.Context, since time.Time) ([]string, error) {
-	query := fmt.Sprintf(`repo:%s/%s is:pr created:>=%s in:body "%s"`,
-		c.owner, c.repo, since.UTC().Format("2006-01-02"), PendingPhrase)
+	day := since.UTC().Format("2006-01-02")
+	found := map[int]string{}
+	for _, qualifier := range []string{"created:>=" + day, "is:open", "is:merged merged:>=" + day} {
+		query := fmt.Sprintf(`repo:%s/%s is:pr %s in:body "%s"`, c.owner, c.repo, qualifier, PendingPhrase)
+		if err := c.searchDescriptions(ctx, query, found); err != nil {
+			return nil, err
+		}
+	}
+	out := make([]string, 0, len(found))
+	for _, number := range slices.Sorted(maps.Keys(found)) {
+		out = append(out, found[number])
+	}
+	return out, nil
+}
+
+// searchDescriptions adds the descriptions of the pull requests the query finds, by number.
+func (c *Client) searchDescriptions(ctx context.Context, query string, found map[int]string) error {
 	opts := &gogithub.SearchOptions{}
 	opts.PerPage = pullRequestsPerPage
-	var out []string
 	for {
 		result, resp, err := c.gh.Search.Issues(ctx, query, opts)
 		if err != nil {
-			return nil, fmt.Errorf("search the pull requests of versions that wait for environments: %w", err)
+			return fmt.Errorf("search the pull requests of versions that wait for environments: %w", err)
 		}
 		for _, issue := range result.Issues {
-			out = append(out, issue.GetBody())
+			found[issue.GetNumber()] = issue.GetBody()
 		}
 		if resp == nil || resp.NextPage == 0 {
-			return out, nil
+			return nil
 		}
 		opts.Page = resp.NextPage
 	}

@@ -31,6 +31,10 @@ type Record struct {
 	// Versions are the versions it is about, each with the environments it is about as
 	// os/arch, which an issue about integrity has none of: what was stopped is the version.
 	Versions map[string][]string `json:"versions"`
+	// Environments are the same environments told apart by their variants as well, as
+	// os/arch/key=value..., for ar2 to tell what it has said already. A record written before
+	// it existed has none, and says only the os/arch.
+	Environments map[string][]string `json:"environments,omitempty"`
 }
 
 const prefix = "<!-- ar2-issue: "

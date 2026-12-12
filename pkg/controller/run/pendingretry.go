@@ -691,10 +691,21 @@ func (c *Controller) reviewEntry(ctx context.Context, logger *slog.Logger, pkgNa
 // issue says what was last found; what comes then isn't added, since no pull request is opened
 // after the until. One that only got there after it -- its pull request waited for a review --
 // isn't tried, and the issue says so. The environments a pull request still open adds aren't
-// said: that pull request is a person's already.
+// said: that pull request is a person's already. Neither are the ones the package's issues
+// have said already -- an asset that failed a check of its integrity, an expiry said before
+// the state that let go of the version was lost -- which aren't tried either.
 func (c *Controller) expire(ctx context.Context, r *runState, logger *slog.Logger, pkgName, version string, file *publishedFile, until time.Time) bool {
 	envs := c.notInOpenPullRequest(ctx, r, pkgName, version, file.reg.Pending.Environments)
 	if len(envs) == 0 {
+		return true
+	}
+	envs, err := c.notSaid(ctx, pkgName, version, envs)
+	if err != nil {
+		logger.Warn("failed to read what the issues have said; the next run tries again", "error", err.Error())
+		return false
+	}
+	if len(envs) == 0 {
+		logger.Info("the issues have said every environment that didn't come already")
 		return true
 	}
 	dir, _ := c.g2.Dir(pkgName)
