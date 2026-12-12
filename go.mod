@@ -3,7 +3,7 @@ module github.com/aquaproj/ar2
 go 1.27.5
 
 require (
-	github.com/aquaproj/aqua/v2 v2.67.0-lock.0.0.20261212101340-3a061a2d5e37
+	github.com/aquaproj/aqua/v2 v2.67.0-lock.0.0.20261212104118-db9d5243a98d
 	github.com/expr-lang/expr v1.18.1
 	github.com/goccy/go-yaml v1.19.2
 	github.com/google/go-cmp v0.7.0
