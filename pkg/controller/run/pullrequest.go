@@ -19,7 +19,8 @@ type version struct {
 	Registry    *generate.Registry
 	NeedsReview bool
 	// LostSigning names what this version can no longer be verified with that the
-	// version before it could, as "<environment>: <kind>".
+	// version before it could, as "<environment>: <kind>", followed by the environments of the
+	// entries it was held to when they aren't its own, as lostSigning says.
 	LostSigning []string
 	// LostEnvironments names the environments the version before it covered and this
 	// one doesn't.

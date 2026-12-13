@@ -53,7 +53,8 @@ func assetKey(a *generate.Asset) string {
 }
 
 // lostSigning returns what the newer version can no longer be verified with,
-// as "<environment>: <kind>" for each one.
+// as "<environment>: <kind>" for each one, followed by the environments it was held to
+// when they aren't its own: see lostAcrossSplit.
 //
 // A release that stops carrying its signatures is what an attacker publishing one
 // looks like from here: the assets are still named the same and still hash to

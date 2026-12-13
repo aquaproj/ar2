@@ -92,6 +92,13 @@ func TestLostSigning_split(t *testing.T) {
 			newer: registryOf(libc(signed("linux", "amd64"), "glibc")),
 		},
 		{
+			// Which variant it is doesn't matter, nor which os.
+			name:  "split into a variant other than libc",
+			older: registryOf(signed("windows", "amd64", "cosign")),
+			newer: registryOf(withVariants(signed("windows", "amd64"), map[string]string{"msvc": "true"})),
+			want:  []string{"windows/amd64/msvc=true: cosign (windows/amd64 in the version before)"},
+		},
+		{
 			name:  "another platform's entry naming no variant",
 			older: registryOf(signed("linux", "arm64", "cosign")),
 			newer: registryOf(libc(signed("linux", "amd64"), "glibc")),
