@@ -1,0 +1,189 @@
+package run
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	aquaregistry "github.com/aquaproj/aqua/v2/pkg/config/registry"
+	aquag2 "github.com/aquaproj/aqua/v2/pkg/g2"
+	"github.com/aquaproj/ar2/pkg/g2"
+	"github.com/aquaproj/ar2/pkg/generate"
+	"github.com/aquaproj/ar2/pkg/sign"
+	"github.com/aquaproj/ar2/pkg/state"
+	"github.com/aquaproj/ar2/pkg/verify"
+	"github.com/google/go-cmp/cmp"
+)
+
+// badAssetBody is what serveTampered serves as an asset whose signature doesn't verify.
+const badAssetBody = "#!/bin/sh\necho tampered\n"
+
+// badSignatures says a signature doesn't verify for an asset that downloads as badAssetBody,
+// and holds for any other, standing in for minisign.
+type badSignatures struct{}
+
+func (badSignatures) Check(_ context.Context, _ *slog.Logger, _, _ string, _ *generate.Asset, path string) error {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("read the asset: %w", err)
+	}
+	if string(b) == badAssetBody {
+		return &sign.UnverifiedError{Kind: "minisign", Err: errors.New("signature verification failed")}
+	}
+	return nil
+}
+
+// serveTampered serves b for linux/arm64 with its signature, and nothing for any other
+// environment.
+func serveTampered(w http.ResponseWriter, r *http.Request) {
+	switch r.URL.Path {
+	case "/b-linux-arm64":
+		_, _ = w.Write([]byte(badAssetBody))
+	case "/b-linux-arm64.minisig":
+		_, _ = w.Write([]byte("untrusted comment: signature\n"))
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+// An asset of a type other than a GitHub release's that fails the check of its signature when
+// it is tried again is taken for one still uploading the first time, and the version goes on
+// waiting for it. Failing again in a later run, after the state was saved and read back, it is
+// no longer waited for: the pull request taking it out of the file merges itself, and an issue
+// says why. The environment that is still not there goes on being waited for.
+func TestRetryVersion_tamperedHTTP(t *testing.T) {
+	t.Parallel()
+	tr := newTamperedRetry(t)
+	s := indexedState()
+	s.Wait("a/b", "v1.1.0", genTime.Add(24*time.Hour))
+	retryOnce(t, tr.c, s, genTime)
+	tr.waitsAfterFirst(t, s.Pending["a/b"]["v1.1.0"])
+	retryOnce(t, tr.c, savedAndRead(t, s), genTime.Add(retryEvery))
+	tr.stoppedAfterSecond(t)
+}
+
+// tamperedRetry is a controller trying again a version of an http package whose asset for
+// linux/arm64 fails the check of its signature, and what it did to the registry.
+type tamperedRetry struct {
+	c      *Controller
+	reg    *fakeRegistry
+	issues *fakeIssues
+	merger *recordingAutoMerger
+}
+
+func newTamperedRetry(t *testing.T) *tamperedRetry {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(serveTampered))
+	t.Cleanup(srv.Close)
+	sig := srv.URL + "/b-{{.OS}}-{{.Arch}}.minisig"
+	file := waitingFor(t, srv.URL)
+	reg := &fakeRegistry{
+		files: map[string]string{"main:" + g2.PackageDir(fakeID) + "/" + file.path: file.raw},
+		config: &aquag2.Config{PackageInfo: &aquaregistry.PackageInfo{
+			Type:     aquaregistry.PkgInfoTypeHTTP,
+			URL:      srv.URL + "/b-{{.OS}}-{{.Arch}}",
+			Format:   "raw",
+			Files:    []*aquaregistry.File{{Name: "b"}},
+			Minisign: &aquaregistry.Minisign{Type: "http", URL: &sig, PublicKey: "a public key badSignatures never reads"},
+		}},
+	}
+	tr := &tamperedRetry{reg: reg, issues: &fakeIssues{}, merger: &recordingAutoMerger{}}
+	tr.c = New(ghClient(t), srv.Client(), generate.New(nil, srv.Client()), reg, failingAutoMerger{}, verify.New(srv.Client(), badSignatures{}), nil)
+	tr.c.UseIssues(tr.issues, nil, "aquaproj", "aqua-registry-g2")
+	tr.c.UseAutoMerger(tr.merger)
+	return tr
+}
+
+// waitsAfterFirst checks the first failure is recorded and nothing else is done about it.
+func (tr *tamperedRetry) waitsAfterFirst(t *testing.T, w *state.Waiting) {
+	t.Helper()
+	if !cmp.Equal(w.Failed, map[string]bool{"linux/arm64": true}) || !w.LastTry.Equal(genTime) {
+		t.Fatalf("after the first run: %+v", w)
+	}
+	if len(tr.reg.committed) != 0 || tr.reg.created != 0 || len(tr.issues.created) != 0 {
+		t.Fatalf("the first failure was taken for what it says: committed %d, opened %d, issues %d",
+			len(tr.reg.committed), tr.reg.created, len(tr.issues.created))
+	}
+}
+
+// stoppedAfterSecond checks the second failure stops the version waiting for linux/arm64, in a
+// pull request that merges itself and an issue saying why.
+func (tr *tamperedRetry) stoppedAfterSecond(t *testing.T) {
+	t.Helper()
+	if len(tr.issues.created) != 1 || !strings.Contains(*tr.issues.created[0].Body,
+		"`linux/arm64`: ar2 stopped waiting for it, because its asset failed a check of its integrity: verify the asset for linux/arm64: the asset can't be verified the way its entry says it can: minisign") {
+		t.Fatalf("issues: %+v", tr.issues.created)
+	}
+	if len(tr.reg.committed) != 1 || tr.reg.created != 1 || len(tr.merger.ids) != 1 || len(tr.reg.labels) != 0 {
+		t.Fatalf("committed %d, opened %d, auto-merge %v, labels %v", len(tr.reg.committed), tr.reg.created, tr.merger.ids, tr.reg.labels)
+	}
+	stillWaitsForWindows(t, tr.reg.committed[0].Content)
+}
+
+// stillWaitsForWindows checks the file waits for windows/amd64 alone and adds no entry.
+func stillWaitsForWindows(t *testing.T, content string) {
+	t.Helper()
+	got := &aquag2.Registry{}
+	if err := json.Unmarshal([]byte(content), got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Pending == nil || !cmp.Equal(pendingKeys(got.Pending.Environments), []string{"windows/amd64"}) {
+		t.Errorf("waited for after the second run: %+v", got.Pending)
+	}
+	if keys := assetKeys(got.Assets); !cmp.Equal(keys, []string{"darwin/arm64"}) {
+		t.Errorf("entries after the second run: %v", keys)
+	}
+}
+
+// waitingFor is the file of a version published for darwin/arm64 that waits for linux/arm64
+// and windows/amd64.
+func waitingFor(t *testing.T, url string) *publishedFile {
+	t.Helper()
+	reg := &aquag2.Registry{
+		Pending: &aquag2.Pending{Until: genTime.Add(24 * time.Hour).UTC().Format(time.RFC3339), Environments: []*aquag2.PendingEnvironment{
+			{OS: "linux", Arch: "arm64", From: "v1.0.0", Commands: []string{"b"}},
+			{OS: "windows", Arch: "amd64", From: "v1.0.0", Commands: []string{"b"}},
+		}},
+		Assets: []*generate.Asset{{OS: "darwin", Arch: "arm64", Type: "http", URL: url + "/b-darwin-arm64", Checksum: "aa"}},
+	}
+	raw, err := generate.Marshal(reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &publishedFile{path: aquag2.Path("v1.1.0"), raw: string(raw), reg: reg}
+}
+
+// retryOnce tries the version again as a run at now does.
+func retryOnce(t *testing.T, c *Controller, s *state.State, now time.Time) {
+	t.Helper()
+	r := &runState{logger: discardLogger(), input: &Input{State: s, Verify: true}, now: now, inFlight: map[string]struct{}{}}
+	c.retryVersion(t.Context(), r, "a/b", "v1.1.0", s.Pending["a/b"]["v1.1.0"])
+}
+
+// savedAndRead is the state as the next run reads it.
+func savedAndRead(t *testing.T, s *state.State) *state.State {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "state.json")
+	if err := state.Write(path, s); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read, err := state.Read(bytes.NewReader(b))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return read
+}
