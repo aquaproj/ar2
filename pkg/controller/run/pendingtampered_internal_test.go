@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -23,6 +24,7 @@ import (
 	"github.com/aquaproj/ar2/pkg/state"
 	"github.com/aquaproj/ar2/pkg/verify"
 	"github.com/google/go-cmp/cmp"
+	gogithub "github.com/google/go-github/v93/github"
 )
 
 // badAssetBody is what serveTampered serves as an asset whose signature doesn't verify.
@@ -60,16 +62,40 @@ func serveTampered(w http.ResponseWriter, r *http.Request) {
 // it is tried again is taken for one still uploading the first time, and the version goes on
 // waiting for it. Failing again in a later run, after the state was saved and read back, it is
 // no longer waited for: the pull request taking it out of the file merges itself, and an issue
-// says why. The environment that is still not there goes on being waited for.
+// says why. The environment that is still not there goes on being waited for, and the state
+// keeps the failure.
 func TestRetryVersion_tamperedHTTP(t *testing.T) {
 	t.Parallel()
 	tr := newTamperedRetry(t)
-	s := indexedState()
-	s.Wait("a/b", "v1.1.0", genTime.Add(24*time.Hour))
-	retryOnce(t, tr.c, s, genTime)
-	tr.waitsAfterFirst(t, s.Pending["a/b"]["v1.1.0"])
-	retryOnce(t, tr.c, savedAndRead(t, s), genTime.Add(retryEvery))
+	s := tr.stopWaiting(t)
 	tr.stoppedAfterSecond(t)
+	keepsFailure(t, s, genTime.Add(retryEvery))
+}
+
+// The state goes on holding the failure of an environment no longer waited for, and what a run
+// does about it then depends on the pull request taking it out of the file. Open or merged, the
+// file it is tried from doesn't wait for the environment, so its asset isn't fetched again. Closed
+// without merging, the file still waits for it, and one more failure takes it out again: the
+// failures already seen are two. The issue the second run opened is still open, since only the
+// environment coming back closes it, so it is said there.
+func TestRetryVersion_afterTampered(t *testing.T) {
+	t.Parallel()
+	for _, pr := range []string{"open", "merged", "closed"} {
+		t.Run(pr, func(t *testing.T) {
+			t.Parallel()
+			tr := newTamperedRetry(t)
+			s := tr.stopWaiting(t)
+			inFlight := tr.pullRequest(t, pr)
+			third := genTime.Add(2 * retryEvery)
+			retryAt(t, tr.c, s, third, inFlight)
+			keepsFailure(t, s, third)
+			if pr == "closed" {
+				tr.stoppedAgain(t)
+				return
+			}
+			tr.leftAlone(t)
+		})
+	}
 }
 
 // tamperedRetry is a controller trying again a version of an http package whose asset for
@@ -79,11 +105,19 @@ type tamperedRetry struct {
 	reg    *fakeRegistry
 	issues *fakeIssues
 	merger *recordingAutoMerger
+	// fetched counts the requests for the linux/arm64 asset.
+	fetched atomic.Int32
 }
 
 func newTamperedRetry(t *testing.T) *tamperedRetry {
 	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(serveTampered))
+	tr := &tamperedRetry{issues: &fakeIssues{}, merger: &recordingAutoMerger{}}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/b-linux-arm64" {
+			tr.fetched.Add(1)
+		}
+		serveTampered(w, r)
+	}))
 	t.Cleanup(srv.Close)
 	sig := srv.URL + "/b-{{.OS}}-{{.Arch}}.minisig"
 	file := waitingFor(t, srv.URL)
@@ -97,11 +131,90 @@ func newTamperedRetry(t *testing.T) *tamperedRetry {
 			Minisign: &aquaregistry.Minisign{Type: "http", URL: &sig, PublicKey: "a public key badSignatures never reads"},
 		}},
 	}
-	tr := &tamperedRetry{reg: reg, issues: &fakeIssues{}, merger: &recordingAutoMerger{}}
+	tr.reg = reg
 	tr.c = New(ghClient(t), srv.Client(), generate.New(nil, srv.Client()), reg, failingAutoMerger{}, verify.New(srv.Client(), badSignatures{}), nil)
 	tr.c.UseIssues(tr.issues, nil, "aquaproj", "aqua-registry-g2")
 	tr.c.UseAutoMerger(tr.merger)
 	return tr
+}
+
+// stopWaiting runs twice, an hour apart, with the state saved and read back in between, which
+// stops the version waiting for linux/arm64. It returns the state as the next run reads it.
+func (tr *tamperedRetry) stopWaiting(t *testing.T) *state.State {
+	t.Helper()
+	s := indexedState()
+	s.Wait("a/b", "v1.1.0", genTime.Add(24*time.Hour))
+	retryOnce(t, tr.c, s, genTime)
+	tr.waitsAfterFirst(t, s.Pending["a/b"]["v1.1.0"])
+	s = savedAndRead(t, s)
+	retryOnce(t, tr.c, s, genTime.Add(retryEvery))
+	return savedAndRead(t, s)
+}
+
+// pullRequest makes the pull request the second run opened open, merged or closed without
+// merging, and returns the branches open. The issue the second run opened is open whichever
+// it is. What the third run commits is counted from nothing.
+func (tr *tamperedRetry) pullRequest(t *testing.T, how string) map[string]struct{} {
+	t.Helper()
+	committed := tr.reg.committed[0]
+	path := g2.PackageDir(fakeID) + "/" + committed.Path
+	branch := g2.PendingHeadBranchName(fakeID, "v1.1.0")
+	tr.issues.open = []*gogithub.Issue{{Number: new(1), Title: new(excludedTitle("a/b"))}}
+	tr.reg.committed = nil
+	tr.fetched.Store(0)
+	inFlight := map[string]struct{}{}
+	switch how {
+	case "open":
+		tr.reg.files[branch+":"+path] = committed.Content
+		inFlight[branch] = struct{}{}
+	case "merged":
+		tr.reg.files["main:"+path] = committed.Content
+	case "closed":
+	default:
+		t.Fatalf("unknown pull request state %q", how)
+	}
+	return inFlight
+}
+
+// keepsFailure checks the state holds the failure of linux/arm64 alone, tried last at now.
+func keepsFailure(t *testing.T, s *state.State, now time.Time) {
+	t.Helper()
+	w := s.Pending["a/b"]["v1.1.0"]
+	if w == nil {
+		t.Fatal("the version is no longer indexed")
+	}
+	if !cmp.Equal(w.Failed, map[string]bool{"linux/arm64": true}) || !w.LastTry.Equal(now) {
+		t.Errorf("state: %+v, want the failure of linux/arm64 tried last at %v", w, now)
+	}
+}
+
+// leftAlone checks a run neither fetched the asset taken out nor did anything about it.
+func (tr *tamperedRetry) leftAlone(t *testing.T) {
+	t.Helper()
+	if n := tr.fetched.Load(); n != 0 {
+		t.Errorf("the linux/arm64 asset was fetched %d times", n)
+	}
+	if tr.reg.committed != nil || tr.reg.created != 1 || len(tr.issues.created) != 1 || len(tr.issues.comments) != 0 {
+		t.Errorf("committed %v, opened %d, issues %d, comments %v",
+			tr.reg.committed, tr.reg.created, len(tr.issues.created), tr.issues.comments)
+	}
+}
+
+// stoppedAgain checks one more failure stops the version waiting for linux/arm64 again, in a
+// second pull request, and says why on the issue still open.
+func (tr *tamperedRetry) stoppedAgain(t *testing.T) {
+	t.Helper()
+	if n := tr.fetched.Load(); n != 1 {
+		t.Errorf("the linux/arm64 asset was fetched %d times", n)
+	}
+	if len(tr.reg.committed) != 1 || tr.reg.created != 2 || len(tr.merger.ids) != 2 {
+		t.Fatalf("committed %d, opened %d, auto-merge %v", len(tr.reg.committed), tr.reg.created, tr.merger.ids)
+	}
+	stillWaitsForWindows(t, tr.reg.committed[0].Content)
+	if len(tr.issues.created) != 1 || len(tr.issues.comments[1]) != 1 || !strings.Contains(tr.issues.comments[1][0],
+		"`linux/arm64`: ar2 stopped waiting for it, because its asset failed a check of its integrity") {
+		t.Errorf("issues %d, comments %v", len(tr.issues.created), tr.issues.comments)
+	}
 }
 
 // waitsAfterFirst checks the first failure is recorded and nothing else is done about it.
@@ -163,10 +276,17 @@ func waitingFor(t *testing.T, url string) *publishedFile {
 	return &publishedFile{path: aquag2.Path("v1.1.0"), raw: string(raw), reg: reg}
 }
 
-// retryOnce tries the version again as a run at now does.
+// retryOnce tries the version again as a run at now does, with no pull request open.
 func retryOnce(t *testing.T, c *Controller, s *state.State, now time.Time) {
 	t.Helper()
-	r := &runState{logger: discardLogger(), input: &Input{State: s, Verify: true}, now: now, inFlight: map[string]struct{}{}}
+	retryAt(t, c, s, now, map[string]struct{}{})
+}
+
+// retryAt tries the version again as a run at now does, with the pull requests of the branches
+// in inFlight open.
+func retryAt(t *testing.T, c *Controller, s *state.State, now time.Time, inFlight map[string]struct{}) {
+	t.Helper()
+	r := &runState{logger: discardLogger(), input: &Input{State: s, Verify: true}, now: now, inFlight: inFlight}
 	c.retryVersion(t.Context(), r, "a/b", "v1.1.0", s.Pending["a/b"]["v1.1.0"])
 }
 
