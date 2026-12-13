@@ -27,6 +27,54 @@ import (
 // waited for at all: an older release whose builds aren't there has stopped uploading them.
 const pendingFor = 72 * time.Hour
 
+// nativeGrace is how long before a version's until an arm64 environment of macOS or Windows
+// stops waiting for its native build and takes the amd64 one through emulation instead. aqua
+// gives up on an environment at the until, and a lock file entry of one it gave up on is only
+// written again by "aqua lock update --force": the entry has to be there before then, and a day
+// is what the pull request adding it is given to merge.
+const nativeGrace = 24 * time.Hour
+
+// nativeBy is when the version stops waiting for the native builds of the arm64 environments
+// of macOS and Windows: nativeGrace before its until. False when the until can't be read.
+func nativeBy(p *aquag2.Pending) (time.Time, bool) {
+	if p == nil {
+		return time.Time{}, false
+	}
+	until, err := time.Parse(time.RFC3339, p.Until)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return until.Add(-nativeGrace), true
+}
+
+// waitsForNative says whether an environment waited for with the entry it had before waits
+// for a native build: an arm64 environment of macOS or Windows, whose entry before was built
+// for it. One of these the release has only the amd64 build for runs that build through
+// emulation, and published that way it would stay that way: replacing a published entry breaks
+// every lock file that has it. So it waits for its own build, and takes the amd64 one at
+// nativeBy.
+func waitsForNative(before *generate.Asset) bool {
+	return before != nil && before.Arch == "arm64" && (before.OS == "darwin" || before.OS == "windows") && !isEmulated(before)
+}
+
+// selectedEmulation is the environments generating the version gave the amd64 build through
+// emulation because the release's asset list has no arm64 build for them, by assetKey. Only a
+// version picked from a release's asset list says that: the emulation of a definition's
+// template is the definition's, and the amd64 build that stands in for a 32-bit ARM one is
+// given while the entries are completed, after this.
+func selectedEmulation(g *generate.Generated) map[string]bool {
+	if !g.FromRelease {
+		return nil
+	}
+	out := map[string]bool{}
+	for _, a := range g.Registry.Assets {
+		if isEmulated(a) {
+			out[assetKey(a)] = true
+		}
+	}
+	return out
+}
+
 // waitingEnv is an environment a version is published without and waits for, with the entry
 // it had in the newest version that had one: what comes for it is compared with that entry.
 type waitingEnv struct {
@@ -332,9 +380,33 @@ func writePending(b *strings.Builder, pkgName string, versions []*version) {
 				"for the environments that are, and ar2 adds each of these in a pull request of its own once "+
 				"its asset is there. One still missing at the time above is said in an issue.")
 	}
+	writeNativeWait(b, versions)
 	if marker, err := pendingMarker(pkgName, versions); err == nil {
 		b.WriteString("\n" + marker + "\n")
 	}
+}
+
+// writeNativeWait says, of the environments waited for, which wait for a native build, and what
+// they get if it doesn't come: see waitsForNative.
+func writeNativeWait(b *strings.Builder, versions []*version) {
+	var lines []string
+	for _, v := range versions {
+		if !v.fromRelease || v.Registry == nil {
+			continue
+		}
+		by, ok := nativeBy(v.Registry.Pending)
+		if !ok {
+			continue
+		}
+		for _, w := range v.Waiting {
+			if waitsForNative(w.entry) {
+				lines = append(lines, v.Version+" "+w.key()+" until "+by.UTC().Format(time.RFC3339))
+			}
+		}
+	}
+	writeLost(b, lines, "These arm64 environments of macOS and Windows had a build of their own before, and wait for it:",
+		"One whose arm64 build hasn't come by the time above gets the amd64 build, run through emulation "+
+			"(Rosetta 2 on macOS, the emulation of Windows on Arm), in a pull request of its own.")
 }
 
 // pendingRecord is what a pull request's marker says about the versions that wait for

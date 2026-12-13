@@ -47,6 +47,13 @@ type version struct {
 	// no asset for: the assets were picked from the release's list, and the definition
 	// names no supported_envs that would leave an environment out on purpose.
 	unlisted func(goos, goarch string) bool
+	// fromRelease says the entries were picked from the release's asset list, which is what
+	// the environments waiting for a native build are waited for in. See waitsForNative.
+	fromRelease bool
+	// selectedEmulated are the environments generating the version gave the amd64 build
+	// through emulation because the release has no arm64 build for them. See
+	// selectedEmulation.
+	selectedEmulated map[string]bool
 }
 
 // openPullRequest commits one version and opens a pull request for it.

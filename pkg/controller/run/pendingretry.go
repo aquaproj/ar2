@@ -301,6 +301,8 @@ type added struct {
 	got      []string
 	tampered map[string]string
 	results  map[string]*tried
+	// reg is the file as the pull request leaves it, which says what each entry it adds is.
+	reg *aquag2.Registry
 }
 
 // addEnvironments commits the entries that came and the environments no longer waited for, and
@@ -314,6 +316,7 @@ func (c *Controller) addEnvironments(ctx context.Context, r *runState, logger *s
 		return
 	}
 	reg := withAdded(a.base.reg, a.got, a.tampered, a.results)
+	a.reg = reg
 	content, err := marshal(reg)
 	if err != nil {
 		logger.Warn("failed to render the file with the environments added", "error", err.Error())
@@ -573,6 +576,8 @@ func addedBody(version string, a *added, review []string) string {
 		}
 		b.WriteString("\nThe entries already in the file are as they were: this adds entries and takes the " +
 			"environments out of `pending`.\n")
+		writeLost(&b, emulatedAdded(a), "These run the amd64 build through emulation (Rosetta 2 on macOS, the emulation "+
+			"of Windows on Arm):", "The release has no arm64 build of its own for them.")
 	}
 	if len(a.tampered) > 0 {
 		b.WriteString("\nThese environments are no longer waited for, because their asset failed a check of its " +
@@ -588,6 +593,22 @@ func addedBody(version string, a *added, review []string) string {
 		b.WriteString("\nAuto-merge is off.\n")
 	}
 	return b.String()
+}
+
+// emulatedAdded is the environments the pull request adds an entry for that runs the amd64 build
+// through emulation. It is read off the file rather than what this try found, so that a pull
+// request opened again for review says it of the entries an earlier try added too.
+func emulatedAdded(a *added) []string {
+	if a.reg == nil {
+		return nil
+	}
+	var out []string
+	for _, key := range a.got {
+		if e := entryFor(a.reg, key); e != nil && isEmulated(e) {
+			out = append(out, key)
+		}
+	}
+	return out
 }
 
 // tryEnvironments generates the version again and checks the entries of the environments it
@@ -620,6 +641,12 @@ func (c *Controller) tryEnvironments(ctx context.Context, logger *slog.Logger, i
 			out[key] = leftFor(generated.Left, env)
 			continue
 		}
+		if generated.FromRelease && isEmulated(asset) {
+			if why, held := c.holdForNative(ctx, logger, pkgName, env, published.Pending, olderFiles, time.Now()); held {
+				out[key] = &tried{missing: why}
+				continue
+			}
+		}
 		t := c.tryEntry(ctx, logger, input, def, pkgName, version, generated, asset, published)
 		if t.entry != nil {
 			t.review = append(t.review, c.reviewEntry(ctx, logger, pkgName, env, version, published, t.entry, olderFiles)...)
@@ -628,6 +655,42 @@ func (c *Controller) tryEnvironments(ctx context.Context, logger *slog.Logger, i
 		out[key] = t
 	}
 	return out, nil
+}
+
+// holdForNative says why an environment the release has only the amd64 build for, which
+// generating the version gave through emulation, isn't taken that way yet: it waits for a native
+// build until nativeBy. See waitsForNative. A version whose environment it is waited for from
+// can't be read is held: what comes at nativeBy is the same either way, and taking the emulation
+// early can't be undone.
+func (c *Controller) holdForNative(ctx context.Context, logger *slog.Logger, pkgName string, env *aquag2.PendingEnvironment, p *aquag2.Pending, olderFiles map[string]*aquag2.Registry, now time.Time) (string, bool) {
+	by, ok := nativeBy(p)
+	if !ok || !now.Before(by) {
+		return "", false
+	}
+	why := "the release has no arm64 build yet; the amd64 one, run through emulation, is taken from " +
+		by.UTC().Format(time.RFC3339)
+	from, readable := c.olderFile(ctx, logger, pkgName, env.From, olderFiles)
+	if !readable {
+		return why, true
+	}
+	if !waitsForNative(entryFor(from, pendingKey(env))) {
+		return "", false
+	}
+	return why, true
+}
+
+// olderFile is the version's file an environment is waited for from, read once for every
+// environment of the version, and false when it couldn't be read.
+func (c *Controller) olderFile(ctx context.Context, logger *slog.Logger, pkgName, version string, olderFiles map[string]*aquag2.Registry) (*aquag2.Registry, bool) {
+	if r, ok := olderFiles[version]; ok {
+		return r, true
+	}
+	r, readable := c.signingBaseline(ctx, logger, pkgName, version)
+	if !readable {
+		return nil, false
+	}
+	olderFiles[version] = r
+	return r, true
 }
 
 // pickEntry is the generated entry for the environment: the one of its variants, or, for an
@@ -750,14 +813,9 @@ func excludedReason(excluded []*verify.Excluded) string {
 // named unlike the version's other assets.
 func (c *Controller) reviewEntry(ctx context.Context, logger *slog.Logger, pkgName string, env *aquag2.PendingEnvironment, version string, published *aquag2.Registry, entry *generate.Asset, olderFiles map[string]*aquag2.Registry) []string {
 	var review []string
-	from, ok := olderFiles[env.From]
-	if !ok {
-		r, readable := c.signingBaseline(ctx, logger, pkgName, env.From)
-		if !readable {
-			return append(review, "the version it is compared with, "+env.From+", couldn't be read")
-		}
-		from = r
-		olderFiles[env.From] = r
+	from, readable := c.olderFile(ctx, logger, pkgName, env.From, olderFiles)
+	if !readable {
+		return append(review, "the version it is compared with, "+env.From+", couldn't be read")
 	}
 	if before := entryFor(from, pendingKey(env)); before != nil {
 		for _, lost := range lostSigning(&aquag2.Registry{Assets: []*generate.Asset{before}}, &aquag2.Registry{Assets: []*generate.Asset{entry}}) {
