@@ -660,8 +660,9 @@ func (c *Controller) tryEnvironments(ctx context.Context, logger *slog.Logger, i
 // holdForNative says why an environment the release has only the amd64 build for, which
 // generating the version gave through emulation, isn't taken that way yet: it waits for a native
 // build until nativeBy. See waitsForNative. A version whose environment it is waited for from
-// can't be read is held: what comes at nativeBy is the same either way, and taking the emulation
-// early can't be undone.
+// can't be read, or isn't on the default branch -- a version published in the same run whose
+// pull request hasn't merged -- is held: what comes at nativeBy is the same either way, and
+// taking the emulation early can't be undone.
 func (c *Controller) holdForNative(ctx context.Context, logger *slog.Logger, pkgName string, env *aquag2.PendingEnvironment, p *aquag2.Pending, olderFiles map[string]*aquag2.Registry, now time.Time) (string, bool) {
 	by, ok := nativeBy(p)
 	if !ok || !now.Before(by) {
@@ -670,7 +671,7 @@ func (c *Controller) holdForNative(ctx context.Context, logger *slog.Logger, pkg
 	why := "the release has no arm64 build yet; the amd64 one, run through emulation, is taken from " +
 		by.UTC().Format(time.RFC3339)
 	from, readable := c.olderFile(ctx, logger, pkgName, env.From, olderFiles)
-	if !readable {
+	if !readable || from == nil {
 		return why, true
 	}
 	if !waitsForNative(entryFor(from, pendingKey(env))) {
