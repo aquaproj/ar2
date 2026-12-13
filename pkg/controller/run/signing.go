@@ -182,8 +182,17 @@ func compareWith(logger *slog.Logger, pkgName string, v *version, before *aquag2
 // compareAgainst is compareWith against what the version before covers, the environments it waits
 // for included. An environment the version lacks because its asset isn't there yet is waited
 // for rather than left for review, when the comparison says to record it.
+//
+// An arm64 environment of macOS or Windows that had its own build before and is given the amd64
+// build through emulation only because the release has no arm64 one yet goes without that
+// entry, and is waited for like any environment whose asset isn't there yet: see
+// waitsForNative. It goes before anything is compared, so that the entry it no longer has
+// neither leaves the version for review nor is waited for twice.
 func compareAgainst(logger *slog.Logger, pkgName string, v *version, cmp *comparison) {
 	before := cmp.view()
+	if cmp.record {
+		withoutEmulation(logger, pkgName, v, before)
+	}
 	if lost := lostSigning(before, v.Registry); len(lost) > 0 {
 		logger.Warn("this version can be verified with less than the one before it",
 			"package", pkgName, "version", v.Version, "lost", strings.Join(lost, ", "))
@@ -216,6 +225,28 @@ func compareAgainst(logger *slog.Logger, pkgName string, v *version, cmp *compar
 				"package", pkgName, "version", v.Version, "platforms", strings.Join(strangers, ", "))
 			v.NeedsReview = true
 			v.StrangerEnvironments = strangers
+		}
+	}
+}
+
+// withoutEmulation takes out of the version the entries that run the amd64 build through
+// emulation for an environment that had a build of its own in the version before, and whose
+// arm64 build the release doesn't have yet. waitable has to say the environment is one to wait
+// for, or it would be lost rather than waited for: a definition whose supported_envs leave it
+// out keeps the entry.
+func withoutEmulation(logger *slog.Logger, pkgName string, v *version, before *aquag2.Registry) {
+	for _, b := range before.Assets {
+		key := assetKey(b)
+		if !waitsForNative(b) || !v.selectedEmulated[key] || !waitable(v, key) {
+			continue
+		}
+		n := len(v.Registry.Assets)
+		v.Registry.Assets = slices.DeleteFunc(v.Registry.Assets, func(a *generate.Asset) bool {
+			return assetKey(a) == key && isEmulated(a)
+		})
+		if len(v.Registry.Assets) < n {
+			logger.Info("the release has no arm64 build yet for an environment that had one, so its build is waited for rather than emulated",
+				"package", pkgName, "version", v.Version, "environment", key)
 		}
 	}
 }

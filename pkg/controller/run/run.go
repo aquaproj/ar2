@@ -1413,6 +1413,9 @@ func (c *Controller) generate(ctx context.Context, logger *slog.Logger, input *I
 	// Before anything is checked or recorded on an entry: what is recorded is about this
 	// version, and the objects came from the definition every version shares.
 	generate.OwnSigning(reg)
+	// Before the entries are completed, which is where a 32-bit ARM build is given the amd64
+	// one through emulation too.
+	selected := selectedEmulation(generated)
 	filled, err := c.complete(ctx, logger, input, pkgName, tag, generated)
 	if err != nil {
 		return nil, fmt.Errorf("complete registry.json: %w", err)
@@ -1439,11 +1442,13 @@ func (c *Controller) generate(ctx context.Context, logger *slog.Logger, input *I
 	}
 	generate.StampRepoID(reg, def.config)
 	v := &version{
-		Version:     tag,
-		Registry:    reg,
-		NeedsReview: filled.NeedsReview || dropped,
-		Excluded:    append(excludedOf(left, reg), filled.Excluded...),
-		unlisted:    generated.Unlisted,
+		Version:          tag,
+		Registry:         reg,
+		NeedsReview:      filled.NeedsReview || dropped,
+		Excluded:         append(excludedOf(left, reg), filled.Excluded...),
+		unlisted:         generated.Unlisted,
+		fromRelease:      generated.FromRelease,
+		selectedEmulated: selected,
 	}
 	if filled.Offered == 0 {
 		if err := publishedNothing(filled); err != nil {
