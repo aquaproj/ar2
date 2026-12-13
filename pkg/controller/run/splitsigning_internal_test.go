@@ -141,10 +141,11 @@ func TestLostSigning_merged(t *testing.T) {
 			// is held to theirs alone.
 			name: "merged beside a variant the newer version still has",
 			older: registryOf(
-				libc(signed("linux", "amd64"), "glibc"),
+				libc(signed("linux", "amd64", "slsa_provenance"), "glibc"),
 				libc(signed("linux", "amd64", "cosign"), "musl"),
 			),
 			newer: registryOf(signed("linux", "amd64"), libc(signed("linux", "amd64", "cosign"), "musl")),
+			want:  []string{"linux/amd64: slsa_provenance (linux/amd64/libc=glibc in the version before)"},
 		},
 	})
 }
