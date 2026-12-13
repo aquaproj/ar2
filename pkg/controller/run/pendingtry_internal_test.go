@@ -37,17 +37,17 @@ func TestTryEnvironments_http(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r := results["windows/amd64"]; r.entry != nil || !strings.Contains(r.missing, "status code 404") {
+	if r := results["windows/amd64"]; len(r.entries) != 0 || !strings.Contains(r.missing, "status code 404") {
 		t.Errorf("windows/amd64: %+v", r)
 	}
-	if r := results["linux/amd64"]; r.entry != nil || r.tampered != "" || !strings.Contains(r.unusable, "built for arm64 alone") {
+	if r := results["linux/amd64"]; len(r.entries) != 0 || r.tampered != "" || !strings.Contains(r.unusable, "built for arm64 alone") {
 		t.Errorf("linux/amd64: %+v", r)
 	}
 	r := results["linux/arm64"]
-	if r.entry == nil || r.entry.URL != srv.URL+"/b-linux-arm64" {
+	if firstEntry(r) == nil || firstEntry(r).URL != srv.URL+"/b-linux-arm64" {
 		t.Fatalf("linux/arm64: %+v", r)
 	}
-	if !cmp.Equal(r.review, []string{"can be verified with less than in v1.0.0: linux/arm64: cosign"}) {
+	if !cmp.Equal(r.review, notes("can be verified with less than in v1.0.0: linux/arm64: cosign"), cmp.AllowUnexported(note{})) {
 		t.Errorf("linux/arm64 review: %v", r.review)
 	}
 	sharesOrder(t, results)
@@ -121,7 +121,7 @@ func TestTryEnvironments_emulated(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := results["darwin/arm64"].entry
+	got := firstEntry(results["darwin/arm64"])
 	if got == nil || got.URL != amd64.URL || !got.Rosetta2 || got.Arch != "arm64" {
 		t.Fatalf("darwin/arm64: %+v", results["darwin/arm64"])
 	}

@@ -345,12 +345,12 @@ func TestTryEnvironments_holdForNative(t *testing.T) {
 func checkHeld(t *testing.T, got *tried, held bool, downloads int32) {
 	t.Helper()
 	if held {
-		if got == nil || got.entry != nil || got.missing == "" || downloads != 0 {
+		if got == nil || len(got.entries) != 0 || got.missing == "" || downloads != 0 {
 			t.Errorf("held: %+v, downloads %d", got, downloads)
 		}
 		return
 	}
-	if got == nil || got.entry == nil || !got.entry.Rosetta2 || got.entry.Asset != "b-darwin-amd64" {
+	if got == nil || firstEntry(got) == nil || !firstEntry(got).Rosetta2 || firstEntry(got).Asset != "b-darwin-amd64" {
 		t.Errorf("taken: %+v", got)
 	}
 }
