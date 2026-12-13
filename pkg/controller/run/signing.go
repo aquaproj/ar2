@@ -53,7 +53,8 @@ func assetKey(a *generate.Asset) string {
 }
 
 // lostSigning returns what the newer version can no longer be verified with,
-// as "<environment>: <kind>" for each one.
+// as "<environment>: <kind>" for each one, followed by the environments it was held to
+// when they aren't its own: see lostAcrossSplit.
 //
 // A release that stops carrying its signatures is what an attacker publishing one
 // looks like from here: the assets are still named the same and still hash to
@@ -64,19 +65,80 @@ func assetKey(a *generate.Asset) string {
 // Gaining a signature, or an environment the older version didn't have, is not a
 // loss. Neither is a signature being configured differently: what matters is whether
 // the asset can still be verified at all.
+//
+// An entry is held to the entries the people it serves used before. That is the entry of its
+// own environment, and without one, the entries of its platform across a split into variants:
+// a release that starts publishing a glibc and a musl build has each held to the entry that
+// named no variant, which every machine of the platform used, and one that goes back to a
+// single build has it held to every variant the version before had and this one doesn't. An
+// environment that only changed variants has nothing to be held to, as a new one doesn't.
+// Signing is what a release that wants to go unexamined would drop, and splitting its build
+// in two, or merging it into one, would otherwise be all it took.
 func lostSigning(older, newer *aquag2.Registry) []string {
 	before := make(map[string]*generate.Asset, len(older.Assets))
 	for _, a := range older.Assets {
 		before[assetKey(a)] = a
 	}
+	now := make(map[string]struct{}, len(newer.Assets))
+	for _, a := range newer.Assets {
+		now[assetKey(a)] = struct{}{}
+	}
 
 	var lost []string
 	for _, a := range newer.Assets {
-		old, ok := before[assetKey(a)]
-		if !ok {
+		if old, ok := before[assetKey(a)]; ok {
+			lost = append(lost, lostSigningOf(old, a)...)
 			continue
 		}
-		lost = append(lost, lostSigningOf(old, a)...)
+		lost = append(lost, lostAcrossSplit(a, platformEntries(older, a, now))...)
+	}
+	return lost
+}
+
+// platformEntries is what an entry that has no entry of its own environment in the version
+// before is held to, as lostSigning says: the entry of the platform that named no variant for
+// an entry that names some, and the entries of the platform that name some, but whose
+// environment the newer version doesn't have, for an entry that names none.
+func platformEntries(older *aquag2.Registry, a *generate.Asset, now map[string]struct{}) []*generate.Asset {
+	var out []*generate.Asset
+	for _, b := range older.Assets {
+		if b.OS != a.OS || b.Arch != a.Arch {
+			continue
+		}
+		if len(a.Variants) != 0 {
+			if len(b.Variants) == 0 {
+				out = append(out, b)
+			}
+			continue
+		}
+		if _, ok := now[assetKey(b)]; len(b.Variants) != 0 && !ok {
+			out = append(out, b)
+		}
+	}
+	return out
+}
+
+// lostAcrossSplit is what the entry can no longer be verified with that one of the entries it
+// is held to could, as lostSigning says it, followed by the environments of the entries that
+// could: "linux/amd64: cosign (linux/amd64/libc=glibc, linux/amd64/libc=musl in the version
+// before)". The environment the entry was held to is said because it isn't the entry's own.
+func lostAcrossSplit(a *generate.Asset, before []*generate.Asset) []string {
+	var lost []string
+	for _, kind := range signingKinds {
+		if kind.has(a) {
+			continue
+		}
+		var from []string
+		for _, b := range before {
+			if kind.has(b) {
+				from = append(from, assetKey(b))
+			}
+		}
+		if len(from) == 0 {
+			continue
+		}
+		sort.Strings(from)
+		lost = append(lost, assetKey(a)+": "+kind.name+" ("+strings.Join(from, ", ")+" in the version before)")
 	}
 	return lost
 }
