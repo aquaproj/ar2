@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	aquaasset "github.com/aquaproj/aqua/v2/pkg/asset"
 	aquag2 "github.com/aquaproj/aqua/v2/pkg/g2"
 	"github.com/aquaproj/ar2/pkg/g2"
 	"github.com/aquaproj/ar2/pkg/generate"
@@ -110,27 +111,85 @@ type comparison struct {
 }
 
 // view is what the version compared with is taken to cover: its entries, and for each
-// environment it waits for, the entry that environment had before.
-func (cmp *comparison) view() *aquag2.Registry {
-	if len(cmp.waiting) == 0 {
+// environment it waits for, the entry that environment had before, under the environment's
+// own variants. With current, an entry generated before the libc variants were read off the
+// asset names is read as the generation of today would write it: see currentForm.
+func (cmp *comparison) view(current bool) *aquag2.Registry {
+	if len(cmp.waiting) == 0 && !current {
 		return cmp.reg
 	}
 	view := *cmp.reg
-	view.Assets = slices.Clone(cmp.reg.Assets)
+	view.Assets = make([]*generate.Asset, 0, len(cmp.reg.Assets)+len(cmp.waiting))
+	for _, a := range cmp.reg.Assets {
+		if current {
+			a = currentForm(a)
+		}
+		view.Assets = append(view.Assets, a)
+	}
 	for _, w := range cmp.waiting {
-		view.Assets = append(view.Assets, w.entry)
+		view.Assets = append(view.Assets, w.covering())
 	}
 	return &view
 }
 
+// signingView is what the version compared with is verified with: its entries as they are,
+// and the entries the environments it waits for had before, as long as one is under the
+// environment's own key. An environment waited for as libc=musl from an entry that named no
+// variant isn't: put in under its own key, the old musl build would stand in for the entry
+// the version has for the platform, and which signing a version is compared with is the
+// version's own.
+func (cmp *comparison) signingView() *aquag2.Registry {
+	view := *cmp.reg
+	view.Assets = slices.Clone(cmp.reg.Assets)
+	for _, w := range cmp.waiting {
+		if assetKey(w.entry) == w.key() {
+			view.Assets = append(view.Assets, w.entry)
+		}
+	}
+	return &view
+}
+
+// covering is the entry the environment had before, under the environment's own variants:
+// the entry of a version generated before the libc variants were read off the asset names,
+// waited for as libc=musl, names no variant itself.
+func (w *waitingEnv) covering() *generate.Asset {
+	if assetKey(w.entry) == w.key() {
+		return w.entry
+	}
+	a := *w.entry
+	a.Variants = maps.Clone(w.env.Variants)
+	return &a
+}
+
+// currentForm is the entry as generating it from the release's asset list today would write
+// it. A Linux entry generated before the libc variants were read off the asset names
+// gave even a musl build no variant -- cachix/secretspec's v0.21.1 has
+// secretspec-aarch64-unknown-linux-musl.tar.xz for linux/arm64 that way -- and compared as
+// it is, a newer version's libc=glibc entry would count as covering it: a musl machine would
+// be left with no build it can run. So it is read as the libc=musl entry it is, the way aqua
+// reads the asset name.
+func currentForm(a *generate.Asset) *generate.Asset {
+	if a.OS != "linux" || len(a.Variants) != 0 || a.Asset == "" ||
+		aquaasset.LibcOf(a.OS, a.Asset) != aquaasset.LibcMusl {
+		return a
+	}
+	c := *a
+	c.Variants = map[string]string{"libc": aquaasset.LibcMusl}
+	return &c
+}
+
 // sources is where each environment the view covers came from, for the version that waits
-// for it to say.
-func (cmp *comparison) sources() map[string]*waitingEnv {
+// for it to say. With current, the entries are read as view reads them.
+func (cmp *comparison) sources(current bool) map[string]*waitingEnv {
 	out := make(map[string]*waitingEnv, len(cmp.reg.Assets)+len(cmp.waiting))
 	for _, a := range cmp.reg.Assets {
-		out[assetKey(a)] = &waitingEnv{
+		read := a
+		if current {
+			read = currentForm(a)
+		}
+		out[assetKey(read)] = &waitingEnv{
 			env: &aquag2.PendingEnvironment{
-				OS: a.OS, Arch: a.Arch, Variants: maps.Clone(a.Variants),
+				OS: a.OS, Arch: a.Arch, Variants: maps.Clone(read.Variants),
 				From: cmp.tag, Commands: commandsOf(a, cmp.pkgName),
 			},
 			entry: a,
@@ -161,7 +220,7 @@ func commandsOf(a *generate.Asset, pkgName string) []string {
 // there yet rather than what is there and doesn't work. The rest stay lost, which leaves the
 // version for review as before.
 func (cmp *comparison) split(lost []string, v *version) ([]*waitingEnv, []string) {
-	sources := cmp.sources()
+	sources := cmp.sources(v.fromRelease)
 	var waiting []*waitingEnv
 	var rest []string
 	for _, key := range lost {
@@ -313,7 +372,7 @@ func (c *Controller) heldComparison(ctx context.Context, logger *slog.Logger, pk
 			from = r
 			entries[env.From] = r
 		}
-		entry := entryFor(from, pendingKey(env))
+		entry := heldEntryFor(from, pendingKey(env))
 		if entry == nil {
 			logger.Warn("the version an environment is waited for from has no entry for it, so it counts as not covered",
 				"package", pkgName, "version", tag, "from", env.From, "environment", pendingKey(env))
@@ -344,6 +403,24 @@ func entryFor(reg *aquag2.Registry, key string) *generate.Asset {
 	}
 	for _, a := range reg.Assets {
 		if assetKey(a) == key {
+			return a
+		}
+	}
+	return nil
+}
+
+// heldEntryFor is the entry the file had for an environment waited for from it: its entry for
+// the environment, or, for one waited for as libc=musl, the musl build the file has under no
+// variant, generated before the libc variants were read off the asset names. See currentForm.
+func heldEntryFor(reg *aquag2.Registry, key string) *generate.Asset {
+	if a := entryFor(reg, key); a != nil {
+		return a
+	}
+	if reg == nil {
+		return nil
+	}
+	for _, a := range reg.Assets {
+		if assetKey(currentForm(a)) == key {
 			return a
 		}
 	}
