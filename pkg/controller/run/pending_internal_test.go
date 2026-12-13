@@ -1000,6 +1000,44 @@ func TestRetryVersion_timing(t *testing.T) {
 	}
 }
 
+// When a version was last tried is carried over to the next run through the saved state: a
+// run less than an hour after the last try doesn't try again, and one an hour after does.
+func TestRetryVersion_lastTrySaved(t *testing.T) {
+	t.Parallel()
+	file := publishedWaiting(t, "2026-12-13T23:42:00Z")
+	reg := &fakeRegistry{files: map[string]string{"main:" + g2.PackageDir(fakeID) + "/" + file.path: file.raw}}
+	issues := &fakeIssues{}
+	c := New(ghClient(t), nil, nil, reg, failingAutoMerger{}, nil, nil)
+	c.UseIssues(issues, nil, "aquaproj", "aqua-registry-g2")
+	calls := 0
+	c.try = func(context.Context, *slog.Logger, *Input, string, string, *aquag2.Registry, []*aquag2.PendingEnvironment, time.Duration) (map[string]*tried, error) {
+		calls++
+		return map[string]*tried{}, nil
+	}
+	s := indexedState()
+	s.Wait("a/b", "v1.1.0", genTime.Add(24*time.Hour))
+	for i, run := range []struct {
+		now   time.Time
+		calls int
+		last  time.Time
+	}{
+		{now: genTime, calls: 1, last: genTime},
+		{now: genTime.Add(59 * time.Minute), calls: 1, last: genTime},
+		{now: genTime.Add(retryEvery), calls: 2, last: genTime.Add(retryEvery)},
+	} {
+		if i > 0 {
+			s = savedAndRead(t, s)
+		}
+		retryOnce(t, c, s, run.now)
+		if w := s.Pending["a/b"]["v1.1.0"]; calls != run.calls || !w.LastTry.Equal(run.last) {
+			t.Fatalf("run %d at %v: tried %d times, last try %v", i+1, run.now, calls, w.LastTry)
+		}
+		if len(reg.committed) != 0 || reg.created != 0 || len(issues.created) != 0 {
+			t.Fatalf("run %d: committed %d, opened %d, issues %d", i+1, len(reg.committed), reg.created, len(issues.created))
+		}
+	}
+}
+
 // What a branch adds is what it has entries for: an environment an earlier try stopped waiting
 // for has none, and isn't said to be added.
 func TestAddedSince(t *testing.T) {
