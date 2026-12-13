@@ -379,7 +379,7 @@ func TestExpire_openPullRequest(t *testing.T) {
 	reg := &fakeRegistry{files: map[string]string{"main:" + path: file.raw}, addedAt: map[string]time.Time{path: genTime}}
 	branch, _ := reg.PendingHeadBranch("a/b", "v1.1.0")
 	added := withAdded(file.reg, []string{"linux/amd64"}, nil, map[string]*tried{
-		"linux/amd64": {entry: &generate.Asset{OS: "linux", Arch: "amd64", Type: "http"}},
+		"linux/amd64": {entries: []*generate.Asset{{OS: "linux", Arch: "amd64", Type: "http"}}},
 	})
 	content, err := marshal(added)
 	if err != nil {
@@ -407,7 +407,7 @@ func TestWithAdded(t *testing.T) {
 	file := publishedWaiting(t, "2026-12-13T23:42:00Z")
 	linux := &generate.Asset{OS: "linux", Arch: "amd64", Type: "http", URL: "https://example.com/b-linux-amd64.tar.gz", Checksum: "cc"}
 	windows := &generate.Asset{OS: "windows", Arch: "amd64", Type: "http", URL: "https://example.com/b-windows-amd64.zip", Checksum: "dd"}
-	results := map[string]*tried{"linux/amd64": {entry: linux}, "windows/amd64": {entry: windows}}
+	results := map[string]*tried{"linux/amd64": {entries: []*generate.Asset{linux}}, "windows/amd64": {entries: []*generate.Asset{windows}}}
 
 	one := withAdded(file.reg, []string{"linux/amd64"}, nil, results)
 	if diff := cmp.Diff([]*generate.Asset{file.reg.Assets[0], linux, file.reg.Assets[1]}, one.Assets); diff != "" {
@@ -420,7 +420,7 @@ func TestWithAdded(t *testing.T) {
 		t.Error("the published file was changed")
 	}
 
-	all := withAdded(file.reg, []string{"linux/amd64"}, map[string]string{"windows/amd64": "tampered"}, results)
+	all := withAdded(file.reg, []string{"linux/amd64"}, map[string]note{"windows/amd64": {text: "tampered"}}, results)
 	if all.Pending != nil {
 		t.Errorf("still waiting for %+v", all.Pending)
 	}
@@ -436,8 +436,8 @@ func TestSortTries(t *testing.T) {
 	results := map[string]*tried{
 		"linux/amd64":   {tampered: "the digest doesn't match"},
 		"linux/arm64":   {tampered: "the signature doesn't verify", githubRelease: true},
-		"darwin/arm64":  {entry: &generate.Asset{}},
-		"darwin/amd64":  {entry: &generate.Asset{}, review: []string{"its asset is named unlike the others"}},
+		"darwin/arm64":  {entries: []*generate.Asset{{}}},
+		"darwin/amd64":  {entries: []*generate.Asset{{}}, review: notes("its asset is named unlike the others")},
 		"windows/amd64": {missing: "status code 404"},
 	}
 	w := &state.Waiting{Failed: map[string]bool{"windows/amd64": true}}
@@ -445,7 +445,7 @@ func TestSortTries(t *testing.T) {
 	if !cmp.Equal(got, []string{"darwin/amd64", "darwin/arm64"}) {
 		t.Errorf("got %v", got)
 	}
-	if !cmp.Equal(tampered, map[string]string{"linux/arm64": "the signature doesn't verify"}) {
+	if !cmp.Equal(tampered, map[string]note{"linux/arm64": {text: "the signature doesn't verify"}}, cmp.AllowUnexported(note{})) {
 		t.Errorf("tampered %v", tampered)
 	}
 	if !cmp.Equal(w.Failed, map[string]bool{"linux/amd64": true}) {
@@ -508,8 +508,8 @@ func addLinux(t *testing.T, review []string) (*fakeRegistry, *recordingAutoMerge
 	c.UseAutoMerger(merger)
 	branch, _ := reg.PendingHeadBranch("a/b", "v1.1.0")
 	linux := &tried{
-		entry:  &generate.Asset{OS: "linux", Arch: "amd64", Type: "http", URL: "https://example.com/b-linux-amd64.tar.gz"},
-		review: review,
+		entries: []*generate.Asset{{OS: "linux", Arch: "amd64", Type: "http", URL: "https://example.com/b-linux-amd64.tar.gz"}},
+		review:  notes(review...),
 	}
 	r := &runState{logger: discardLogger(), input: &Input{State: state.New()}, now: genTime, inFlight: map[string]struct{}{}}
 	c.addEnvironments(t.Context(), r, discardLogger(), "a/b", "v1.1.0", &added{
@@ -707,7 +707,7 @@ func TestWithAdded_generationOrder(t *testing.T) {
 	}
 	order := newGenOrder(entriesOf("darwin/amd64", "linux/amd64", "linux/arm64", "darwin/arm64+rosetta2"))
 	added := withAdded(base, []string{"linux/arm64"}, nil, map[string]*tried{
-		"linux/arm64": {entry: entryOf("linux/arm64"), order: order},
+		"linux/arm64": {entries: []*generate.Asset{entryOf("linux/arm64")}, order: order},
 	})
 	want := []string{"darwin/amd64", "linux/amd64", "linux/arm64", "darwin/arm64+emulated"}
 	if keys := assetKeys(added.Assets); !cmp.Equal(keys, want) {
@@ -758,7 +758,7 @@ func TestExpire_triedOnceMore(t *testing.T) {
 	calls := 0
 	c.try = fakeTry(map[string]*tried{
 		"linux/amd64":   {unusable: "the executable isn't built for amd64"},
-		"windows/amd64": {entry: &generate.Asset{OS: "windows", Arch: "amd64"}},
+		"windows/amd64": {entries: []*generate.Asset{{OS: "windows", Arch: "amd64"}}},
 	}, &calls)
 	r := &runState{logger: discardLogger(), input: &Input{State: state.New()}, now: genTime, inFlight: map[string]struct{}{}}
 	if !c.expire(t.Context(), r, discardLogger(), "a/b", "v1.1.0", file, genTime) {
@@ -822,7 +822,7 @@ func newOpenRetry(t *testing.T) *openRetry {
 	o := &openRetry{reg: &fakeRegistry{files: map[string]string{"main:" + path: file.raw}}, merger: &recordingAutoMerger{}}
 	o.branch, _ = o.reg.PendingHeadBranch("a/b", "v1.1.0")
 	onBranch := withAdded(file.reg, []string{"linux/amd64"}, nil, map[string]*tried{
-		"linux/amd64": {entry: &generate.Asset{OS: "linux", Arch: "amd64", Type: "http", URL: "https://example.com/b-linux-amd64.tar.gz"}},
+		"linux/amd64": {entries: []*generate.Asset{{OS: "linux", Arch: "amd64", Type: "http", URL: "https://example.com/b-linux-amd64.tar.gz"}}},
 	})
 	content, err := marshal(onBranch)
 	if err != nil {
@@ -835,8 +835,8 @@ func newOpenRetry(t *testing.T) *openRetry {
 	o.c.try = func(_ context.Context, _ *slog.Logger, _ *Input, _, _ string, _ *aquag2.Registry, envs []*aquag2.PendingEnvironment, _ time.Duration) (map[string]*tried, error) {
 		o.asked = envs
 		return map[string]*tried{"windows/amd64": {
-			entry:  &generate.Asset{OS: "windows", Arch: "amd64", Type: "http", URL: "https://example.com/other-windows-amd64.zip"},
-			review: []string{"its asset is named unlike the version's other assets"},
+			entries: []*generate.Asset{{OS: "windows", Arch: "amd64", Type: "http", URL: "https://example.com/other-windows-amd64.zip"}},
+			review:  notes("its asset is named unlike the version's other assets"),
 		}}, nil
 	}
 	o.s = indexedState()
@@ -910,7 +910,7 @@ func TestAddEnvironments_tampered(t *testing.T) {
 	r := &runState{logger: discardLogger(), input: &Input{State: state.New()}, now: genTime, inFlight: map[string]struct{}{}}
 	c.addEnvironments(t.Context(), r, discardLogger(), "a/b", "v1.1.0", &added{
 		branch: branch, file: file, base: file,
-		tampered: map[string]string{"linux/amd64": "the digest of b-linux-amd64.tar.gz doesn't match"},
+		tampered: map[string]note{"linux/amd64": {text: "the digest of b-linux-amd64.tar.gz doesn't match"}},
 	})
 	if len(issues.created) != 1 || !strings.Contains(*issues.created[0].Body, "`linux/amd64`: ar2 stopped waiting for it") {
 		t.Fatalf("issues: %+v", issues.created)
@@ -1011,7 +1011,7 @@ func TestAddedSince(t *testing.T) {
 		Pending: &aquag2.Pending{Environments: []*aquag2.PendingEnvironment{{OS: "darwin", Arch: "amd64"}}},
 		Assets:  []*generate.Asset{{OS: "linux", Arch: "amd64"}, {OS: "windows", Arch: "amd64"}},
 	}
-	got := addedSince(published, branch, map[string]string{"windows/amd64": "the digest doesn't match"})
+	got := addedSince(published, branch, map[string]note{"windows/amd64": {text: "the digest doesn't match"}})
 	if !cmp.Equal(got, []string{"linux/amd64"}) {
 		t.Errorf("got %v", got)
 	}

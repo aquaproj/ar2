@@ -76,10 +76,19 @@ func lostSigning(older, newer *aquag2.Registry) []string {
 		if !ok {
 			continue
 		}
-		for _, kind := range signingKinds {
-			if kind.has(old) && !kind.has(a) {
-				lost = append(lost, assetKey(a)+": "+kind.name)
-			}
+		lost = append(lost, lostSigningOf(old, a)...)
+	}
+	return lost
+}
+
+// lostSigningOf is what the entry can no longer be verified with that the one before it could,
+// as lostSigning says it. The two are compared whatever their environments: an entry a
+// variant-less one split into, glibc and musl, is held to it all the same.
+func lostSigningOf(before, after *generate.Asset) []string {
+	var lost []string
+	for _, kind := range signingKinds {
+		if kind.has(before) && !kind.has(after) {
+			lost = append(lost, assetKey(after)+": "+kind.name)
 		}
 	}
 	return lost

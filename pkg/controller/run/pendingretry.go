@@ -169,13 +169,19 @@ func (c *Controller) versionInFlight(pkgName, version string, inFlight map[strin
 	return false
 }
 
-// tried is what trying one environment again came to. Exactly one of entry, missing, unusable
-// and tampered is set.
+// tried is what trying one environment again came to. Exactly one of entries, missing,
+// unusable and tampered is set.
+//
+// An environment waited for without a variant takes every entry of its platform that
+// generating the version gives, a glibc and a musl one for instance, and takes them together:
+// it comes when all of them do. Then missing, unusable and tampered are what the first entry
+// that didn't come came to, and label names that entry.
 type tried struct {
-	// entry is the environment's entry, complete and checked.
-	entry *generate.Asset
-	// review is why the entry has to be looked at before it merges, if it does.
-	review []string
+	// entries are the environment's entries, complete and checked, in the order generating
+	// the version gives them.
+	entries []*generate.Asset
+	// review is why the entries have to be looked at before they merge, if they do.
+	review []note
 	// missing is why the asset isn't there now, which may change.
 	missing string
 	// unusable is why what is there doesn't work: a build for another arch, an archive
@@ -183,19 +189,72 @@ type tried struct {
 	unusable string
 	// tampered is the check of its integrity the asset failed.
 	tampered string
+	// label names the entry missing, unusable or tampered is about, when the environment has
+	// more than one or its entry has variants the environment doesn't: "libc=musl".
+	label string
 	// githubRelease says the asset is a GitHub release's, which is only tried once its
 	// assets have settled.
 	githubRelease bool
+	// failures are the entries whose asset failed a check of its integrity, and passes the
+	// assetKeys of the ones whose asset didn't, for an environment that takes its entries
+	// under other keys than its own. Without them the try is one entry's under the
+	// environment's key: see outcomes.
+	failures []*failure
+	passes   []string
 	// order is the order generating the version now gives its entries, which says where the
 	// entry goes among those of the file. Every environment tried in one go that the
 	// generation made an entry for shares it; one it made none for has no entry to place.
 	order *genOrder
 }
 
+// note is a line said about an entry of an environment, with the label naming the entry when
+// the environment's key doesn't: see tried.label.
+type note struct {
+	label string
+	text  string
+}
+
+// failure is an entry whose asset failed a check of its integrity.
+type failure struct {
+	// key is the entry's assetKey, which the state counts its failures by.
+	key           string
+	label         string
+	reason        string
+	githubRelease bool
+}
+
+// outcomes is which entries of the environment failed a check of their integrity, and the
+// assetKeys of the ones that didn't.
+func (t *tried) outcomes(key string) ([]*failure, []string) {
+	if t.failures != nil || t.passes != nil {
+		return t.failures, t.passes
+	}
+	if t.tampered != "" {
+		return []*failure{{key: key, label: t.label, reason: t.tampered, githubRelease: t.githubRelease}}, nil
+	}
+	return nil, []string{key}
+}
+
+// labelAfterKey is the label as it follows an environment's key: "linux/arm64 (libc=musl)".
+func labelAfterKey(label string) string {
+	if label == "" {
+		return ""
+	}
+	return " (" + label + ")"
+}
+
+// labelBefore is the label as it starts a reason said under the environment: "(libc=musl) ".
+func labelBefore(label string) string {
+	if label == "" {
+		return ""
+	}
+	return "(" + label + ") "
+}
+
 // reason is what the try came to, in a line.
 func (t *tried) reason() string {
 	switch {
-	case t.entry != nil:
+	case len(t.entries) > 0:
 		return "its asset is there"
 	case t.tampered != "":
 		return t.tampered
@@ -260,25 +319,43 @@ func (c *Controller) startingPoint(ctx context.Context, branch string, open bool
 
 // sortTries tells the environments that came from the ones whose asset failed a check of its
 // integrity, by key. An asset of another type than a GitHub release's that fails is taken for
-// one still uploading the first time, and for what it says the second.
-func sortTries(results map[string]*tried, w *state.Waiting) ([]string, map[string]string) {
+// one still uploading the first time, and for what it says the second. That is counted entry
+// by entry: a glibc build failing once and a musl one once is neither failing twice.
+func sortTries(results map[string]*tried, w *state.Waiting) ([]string, map[string]note) {
 	var got []string
-	tampered := map[string]string{}
+	tampered := map[string]note{}
 	for _, key := range slices.Sorted(maps.Keys(results)) {
 		t := results[key]
-		if t.tampered == "" {
-			delete(w.Failed, key)
+		failures, passes := t.outcomes(key)
+		for _, k := range passes {
+			delete(w.Failed, k)
 		}
-		switch {
-		case t.tampered != "" && (t.githubRelease || w.Failed[key]):
-			tampered[key] = t.tampered
-		case t.tampered != "":
-			failedOnce(w, key)
-		case t.entry != nil:
+		if len(failures) > 0 {
+			if f := decisive(failures, w); f != nil {
+				tampered[key] = note{label: f.label, text: f.reason}
+				continue
+			}
+			for _, f := range failures {
+				failedOnce(w, f.key)
+			}
+			continue
+		}
+		if len(t.entries) > 0 {
 			got = append(got, key)
 		}
 	}
 	return got, tampered
+}
+
+// decisive is the first failure that is taken for what it says: a GitHub release's asset, or
+// one that failed before.
+func decisive(failures []*failure, w *state.Waiting) *failure {
+	for _, f := range failures {
+		if f.githubRelease || w.Failed[f.key] {
+			return f
+		}
+	}
+	return nil
 }
 
 // failedOnce records an environment whose asset failed a check of its integrity for the first
@@ -299,7 +376,7 @@ type added struct {
 	file     *publishedFile
 	base     *publishedFile
 	got      []string
-	tampered map[string]string
+	tampered map[string]note
 	results  map[string]*tried
 	// reg is the file as the pull request leaves it, which says what each entry it adds is.
 	reg *aquag2.Registry
@@ -407,11 +484,11 @@ func (c *Controller) holdOpen(ctx context.Context, logger *slog.Logger, a *added
 // addedSince is what the file adds to the published one: the environments the published one
 // waits for that the file has an entry for. One an earlier try stopped waiting for, its asset
 // failing a check, has none.
-func addedSince(published, reg *aquag2.Registry, tampered map[string]string) []string {
+func addedSince(published, reg *aquag2.Registry, tampered map[string]note) []string {
 	var out []string
 	for _, env := range published.Pending.Environments {
 		key := pendingKey(env)
-		if _, ok := tampered[key]; !ok && pickEntry(reg.Assets, env) != nil {
+		if _, ok := tampered[key]; !ok && len(pickEntries(reg.Assets, env)) > 0 {
 			out = append(out, key)
 		}
 	}
@@ -429,7 +506,7 @@ func reviewOf(a *added) []string {
 			continue
 		}
 		for _, why := range t.review {
-			out = append(out, key+": "+why)
+			out = append(out, key+labelAfterKey(why.label)+": "+why.text)
 		}
 	}
 	return out
@@ -437,12 +514,14 @@ func reviewOf(a *added) []string {
 
 // withAdded is the file with the entries that came added and those environments, and the
 // ones whose asset failed a check of its integrity, no longer waited for.
-func withAdded(base *aquag2.Registry, got []string, tampered map[string]string, results map[string]*tried) *aquag2.Registry {
+func withAdded(base *aquag2.Registry, got []string, tampered map[string]note, results map[string]*tried) *aquag2.Registry {
 	reg := *base
 	reg.Assets = slices.Clone(base.Assets)
 	gone := map[string]struct{}{}
 	for _, key := range got {
-		reg.Assets = insertEntry(reg.Assets, results[key].entry, results[key].order)
+		for _, entry := range results[key].entries {
+			reg.Assets = insertEntry(reg.Assets, entry, results[key].order)
+		}
 		gone[key] = struct{}{}
 	}
 	for key := range tampered {
@@ -572,7 +651,7 @@ func addedBody(version string, a *added, review []string) string {
 		fmt.Fprintf(&b, "%s was published without these environments, whose assets weren't available yet. "+
 			"They are now, so this adds them:\n\n", version)
 		for _, key := range a.got {
-			b.WriteString("- " + key + "\n")
+			b.WriteString("- " + key + addedLabel(a.reg, key) + "\n")
 		}
 		b.WriteString("\nThe entries already in the file are as they were: this adds entries and takes the " +
 			"environments out of `pending`.\n")
@@ -583,7 +662,8 @@ func addedBody(version string, a *added, review []string) string {
 		b.WriteString("\nThese environments are no longer waited for, because their asset failed a check of its " +
 			"integrity. An issue says so:\n\n")
 		for _, key := range slices.Sorted(maps.Keys(a.tampered)) {
-			b.WriteString("- " + key + ": " + a.tampered[key] + "\n")
+			t := a.tampered[key]
+			b.WriteString("- " + key + labelAfterKey(t.label) + ": " + t.text + "\n")
 		}
 	}
 	writeLost(&b, review, "These entries have to be looked at before this merges:",
@@ -595,6 +675,23 @@ func addedBody(version string, a *added, review []string) string {
 	return b.String()
 }
 
+// addedLabel names the entries the pull request adds for the environment, when they aren't
+// one under its own key: " (libc=glibc, libc=musl)".
+func addedLabel(reg *aquag2.Registry, key string) string {
+	if reg == nil {
+		return ""
+	}
+	entries := entriesFor(reg.Assets, key)
+	if len(entries) == 0 || (len(entries) == 1 && assetKey(entries[0]) == key) {
+		return ""
+	}
+	labels := make([]string, len(entries))
+	for i, e := range entries {
+		labels[i] = variantLabel(e)
+	}
+	return labelAfterKey(strings.Join(labels, ", "))
+}
+
 // emulatedAdded is the environments the pull request adds an entry for that runs the amd64 build
 // through emulation. It is read off the file rather than what this try found, so that a pull
 // request opened again for review says it of the entries an earlier try added too.
@@ -604,7 +701,7 @@ func emulatedAdded(a *added) []string {
 	}
 	var out []string
 	for _, key := range a.got {
-		if e := entryFor(a.reg, key); e != nil && isEmulated(e) {
+		if slices.ContainsFunc(entriesFor(a.reg.Assets, key), isEmulated) {
 			out = append(out, key)
 		}
 	}
@@ -636,25 +733,89 @@ func (c *Controller) tryEnvironments(ctx context.Context, logger *slog.Logger, i
 	out := make(map[string]*tried, len(envs))
 	for _, env := range envs {
 		key := pendingKey(env)
-		asset := pickEntry(generated.Registry.Assets, env)
-		if asset == nil {
+		assets := pickEntries(generated.Registry.Assets, env)
+		if len(assets) == 0 {
 			out[key] = leftFor(generated.Left, env)
 			continue
 		}
-		if generated.FromRelease && isEmulated(asset) {
-			if why, held := c.holdForNative(ctx, logger, pkgName, env, published.Pending, olderFiles, time.Now()); held {
-				out[key] = &tried{missing: why}
-				continue
-			}
+		tries := make([]*entryTry, len(assets))
+		for i, asset := range assets {
+			tries[i] = &entryTry{asset: asset, t: c.tryAsset(ctx, logger, input, def, pkgName, version, generated, asset, env, published, olderFiles)}
 		}
-		t := c.tryEntry(ctx, logger, input, def, pkgName, version, generated, asset, published)
-		if t.entry != nil {
-			t.review = append(t.review, c.reviewEntry(ctx, logger, pkgName, env, version, published, t.entry, olderFiles)...)
-		}
+		t := mergeTries(key, tries)
 		t.order = order
 		out[key] = t
 	}
 	return out, nil
+}
+
+// tryAsset completes and checks one entry of the environment, and says why it has to be
+// looked at, if it does.
+func (c *Controller) tryAsset(ctx context.Context, logger *slog.Logger, input *Input, def *definition, pkgName, version string, generated *generate.Generated, asset *generate.Asset, env *aquag2.PendingEnvironment, published *aquag2.Registry, olderFiles map[string]*aquag2.Registry) *tried {
+	if generated.FromRelease && isEmulated(asset) {
+		if why, held := c.holdForNative(ctx, logger, pkgName, env, published.Pending, olderFiles, time.Now()); held {
+			return &tried{missing: why}
+		}
+	}
+	t := c.tryEntry(ctx, logger, input, def, pkgName, version, generated, asset, published)
+	for _, entry := range t.entries {
+		for _, why := range c.reviewEntry(ctx, logger, pkgName, env, version, published, entry, olderFiles) {
+			t.review = append(t.review, note{text: why})
+		}
+	}
+	return t
+}
+
+// entryTry is what trying one of an environment's entries came to.
+type entryTry struct {
+	asset *generate.Asset
+	t     *tried
+}
+
+// mergeTries is what trying the environment's entries came to together: every entry when all
+// of them came, and otherwise what the first that didn't came to, a failed check of integrity
+// before anything else. One entry under the environment's own key is what it came to as it is.
+func mergeTries(key string, tries []*entryTry) *tried {
+	if len(tries) == 1 && assetKey(tries[0].asset) == key {
+		return tries[0].t
+	}
+	m := &tried{}
+	for _, e := range tries {
+		if e.t.tampered != "" {
+			m.failures = append(m.failures, &failure{
+				key: assetKey(e.asset), label: variantLabel(e.asset), reason: e.t.tampered, githubRelease: e.t.githubRelease,
+			})
+			continue
+		}
+		m.passes = append(m.passes, assetKey(e.asset))
+	}
+	if len(m.failures) > 0 {
+		f := m.failures[0]
+		m.tampered, m.label, m.githubRelease = f.reason, f.label, f.githubRelease
+		return m
+	}
+	for _, e := range tries {
+		if len(e.t.entries) == 0 {
+			m.missing, m.unusable, m.label = e.t.missing, e.t.unusable, variantLabel(e.asset)
+			return m
+		}
+	}
+	for _, e := range tries {
+		m.entries = append(m.entries, e.t.entries...)
+		for _, why := range e.t.review {
+			m.review = append(m.review, note{label: variantLabel(e.asset), text: why.text})
+		}
+	}
+	return m
+}
+
+// variantLabel names an entry by its variants: "libc=musl".
+func variantLabel(a *generate.Asset) string {
+	parts := make([]string, 0, len(a.Variants))
+	for _, k := range slices.Sorted(maps.Keys(a.Variants)) {
+		parts = append(parts, k+"="+a.Variants[k])
+	}
+	return strings.Join(parts, ", ")
 }
 
 // holdForNative says why an environment the release has only the amd64 build for, which
@@ -694,24 +855,30 @@ func (c *Controller) olderFile(ctx context.Context, logger *slog.Logger, pkgName
 	return r, true
 }
 
-// pickEntry is the generated entry for the environment: the one of its variants, or, for an
-// environment naming none, any of its platform.
-func pickEntry(assets []*generate.Asset, env *aquag2.PendingEnvironment) *generate.Asset {
-	key := pendingKey(env)
+// pickEntries is the generated entries for the environment: the one of its variants, or, for an
+// environment naming none that has no entry of its own, every entry of its platform, a glibc and
+// a musl one for instance, in the order generating the version gives them.
+func pickEntries(assets []*generate.Asset, env *aquag2.PendingEnvironment) []*generate.Asset {
+	return entriesFor(assets, pendingKey(env))
+}
+
+// entriesFor is pickEntries for an environment as assetKey says it.
+func entriesFor(assets []*generate.Asset, key string) []*generate.Asset {
 	for _, a := range assets {
 		if assetKey(a) == key {
-			return a
+			return []*generate.Asset{a}
 		}
 	}
-	if len(env.Variants) != 0 {
+	if platformOf(key) != key {
 		return nil
 	}
+	var out []*generate.Asset
 	for _, a := range assets {
-		if a.OS == env.OS && a.Arch == env.Arch {
-			return a
+		if a.OS+"/"+a.Arch == key {
+			out = append(out, a)
 		}
 	}
-	return nil
+	return out
 }
 
 // leftFor is what nothing being generated for the environment means: assets that tie are there
@@ -754,7 +921,7 @@ func (c *Controller) tryEntry(ctx context.Context, logger *slog.Logger, input *I
 		return t
 	}
 	if emulated := filled.EmulateFrom(logger, published.Assets); len(emulated) == 1 {
-		t.entry = emulated[0]
+		t.entries = emulated[:1]
 		return t
 	}
 	if filled.Offered == 0 {
@@ -791,12 +958,12 @@ func (c *Controller) finishEntry(ctx context.Context, logger *slog.Logger, input
 		sign.Structure(a, version)
 	}
 	generate.StampRepoID(reg, def.config)
-	t.entry = reg.Assets[0]
+	t.entries = reg.Assets[:1]
 	if filled.NeedsReview {
-		t.review = append(t.review, "its files couldn't be checked against the archive")
+		t.review = append(t.review, note{text: "its files couldn't be checked against the archive"})
 	}
 	if dropped {
-		t.review = append(t.review, "an attestation it was published with doesn't verify")
+		t.review = append(t.review, note{text: "an attestation it was published with doesn't verify"})
 	}
 	return t
 }
@@ -819,7 +986,7 @@ func (c *Controller) reviewEntry(ctx context.Context, logger *slog.Logger, pkgNa
 		return append(review, "the version it is compared with, "+env.From+", couldn't be read")
 	}
 	if before := entryFor(from, pendingKey(env)); before != nil {
-		for _, lost := range lostSigning(&aquag2.Registry{Assets: []*generate.Asset{before}}, &aquag2.Registry{Assets: []*generate.Asset{entry}}) {
+		for _, lost := range lostSigningOf(before, entry) {
 			review = append(review, "can be verified with less than in "+env.From+": "+lost)
 		}
 	}
@@ -915,7 +1082,7 @@ func (c *Controller) notInOpenPullRequest(ctx context.Context, r *runState, pkgN
 		return envs
 	}
 	return slices.DeleteFunc(slices.Clone(envs), func(env *aquag2.PendingEnvironment) bool {
-		return entryFor(onBranch.reg, pendingKey(env)) != nil
+		return len(pickEntries(onBranch.reg.Assets, env)) > 0
 	})
 }
 
@@ -927,16 +1094,16 @@ func expiredReason(stamp string, t *tried, err error) string {
 		return "it wasn't available by " + stamp + ", and trying it once more failed: " + err.Error()
 	case t == nil:
 		return "it wasn't available by " + stamp
-	case t.entry != nil:
+	case len(t.entries) > 0:
 		return "it wasn't available by " + stamp + ", and has come since: `ar2 regenerate` adds it"
 	default:
-		return "it wasn't available by " + stamp + ": " + t.reason()
+		return "it wasn't available by " + stamp + ": " + labelBefore(t.label) + t.reason()
 	}
 }
 
 // reportPendingTampered says, as an issue, which environments are no longer waited for because
 // their asset failed a check of its integrity.
-func (c *Controller) reportPendingTampered(ctx context.Context, logger *slog.Logger, pkgName, version string, reg *aquag2.Registry, tampered map[string]string) {
+func (c *Controller) reportPendingTampered(ctx context.Context, logger *slog.Logger, pkgName, version string, reg *aquag2.Registry, tampered map[string]note) {
 	if len(tampered) == 0 {
 		return
 	}
@@ -944,9 +1111,10 @@ func (c *Controller) reportPendingTampered(ctx context.Context, logger *slog.Log
 	reasons := make(map[string]string, len(tampered))
 	for _, env := range reg.Pending.Environments {
 		key := pendingKey(env)
-		if reason, ok := tampered[key]; ok {
+		if t, ok := tampered[key]; ok {
 			envs = append(envs, env)
-			reasons[key] = "ar2 stopped waiting for it, because its asset failed a check of its integrity: " + reason
+			reasons[key] = "ar2 stopped waiting for it, because its asset failed a check of its integrity: " +
+				labelBefore(t.label) + t.text
 		}
 	}
 	c.reportWaitedFor(ctx, logger, pkgName, version, reg, envs, reasons)
