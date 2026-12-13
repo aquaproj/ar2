@@ -198,11 +198,13 @@ func compareWith(logger *slog.Logger, pkgName string, v *version, before *aquag2
 // waitsForNative. It goes before anything is compared, so that the entry it no longer has
 // neither leaves the version for review nor is waited for twice.
 func compareAgainst(logger *slog.Logger, pkgName string, v *version, cmp *comparison) {
-	before := cmp.view()
+	// Which environments the version is taken to cover is read the way generating it reads
+	// a release's asset list, which is what writes the libc variants: see currentForm.
+	before := cmp.view(v.fromRelease)
 	if cmp.record {
 		withoutEmulation(logger, pkgName, v, before)
 	}
-	if lost := lostSigning(before, v.Registry); len(lost) > 0 {
+	if lost := lostSigning(cmp.signingView(), v.Registry); len(lost) > 0 {
 		logger.Warn("this version can be verified with less than the one before it",
 			"package", pkgName, "version", v.Version, "lost", strings.Join(lost, ", "))
 		v.NeedsReview = true

@@ -835,7 +835,7 @@ func (c *Controller) holdForNative(ctx context.Context, logger *slog.Logger, pkg
 	if !readable || from == nil {
 		return why, true
 	}
-	if !waitsForNative(entryFor(from, pendingKey(env))) {
+	if !waitsForNative(heldEntryFor(from, pendingKey(env))) {
 		return "", false
 	}
 	return why, true
@@ -985,7 +985,7 @@ func (c *Controller) reviewEntry(ctx context.Context, logger *slog.Logger, pkgNa
 	if !readable {
 		return append(review, "the version it is compared with, "+env.From+", couldn't be read")
 	}
-	if before := entryFor(from, pendingKey(env)); before != nil {
+	if before := heldEntryFor(from, pendingKey(env)); before != nil {
 		for _, lost := range lostSigningOf(before, entry) {
 			review = append(review, "can be verified with less than in "+env.From+": "+lost)
 		}
