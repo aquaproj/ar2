@@ -40,6 +40,14 @@ type Client struct {
 	ids *Identities
 }
 
+// New creates a Client. prGH may be nil, and an empty version labels nothing.
+func New(gh, prGH *gogithub.Client, owner, repo, version string) *Client {
+	if prGH == nil {
+		prGH = gh
+	}
+	return &Client{gh: gh, prGH: prGH, owner: owner, repo: repo, version: version}
+}
+
 // UseIdentities tells the client which id each package is kept under.
 //
 // Read once, before anything is read or written, because every package this addresses is
@@ -91,14 +99,6 @@ func (c *Client) RemoveBranch(pkgName string) (string, bool) {
 // IsVersionHeadBranch reports whether the branch is one of the package's version branches.
 func (c *Client) IsVersionHeadBranch(pkgName, branch string) bool {
 	return c.ids.IsVersionHeadBranch(pkgName, branch)
-}
-
-// New creates a Client. prGH may be nil, and an empty version labels nothing.
-func New(gh, prGH *gogithub.Client, owner, repo, version string) *Client {
-	if prGH == nil {
-		prGH = gh
-	}
-	return &Client{gh: gh, prGH: prGH, owner: owner, repo: repo, version: version}
 }
 
 // Versions returns the versions of the package whose registry.json the registry holds.

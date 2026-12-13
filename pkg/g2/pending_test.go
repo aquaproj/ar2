@@ -37,7 +37,9 @@ func TestClient_PendingDescriptions(t *testing.T) {
 		mu.Unlock()
 		for qualifier, items := range answers {
 			if strings.Contains(q, " is:pr "+qualifier+" in:body ") {
-				_ = json.NewEncoder(w).Encode(map[string]any{"total_count": len(items), "items": items})
+				if err := json.NewEncoder(w).Encode(map[string]any{"total_count": len(items), "items": items}); err != nil {
+					t.Error(err)
+				}
 				return
 			}
 		}
