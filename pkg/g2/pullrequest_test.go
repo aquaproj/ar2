@@ -18,11 +18,13 @@ import (
 func TestWaitingPullRequest(t *testing.T) {
 	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_ = json.NewEncoder(w).Encode([]*gogithub.PullRequest{
+		if err := json.NewEncoder(w).Encode([]*gogithub.PullRequest{
 			{Number: new(1), Head: &gogithub.PullRequestBranch{Ref: new("ar2_1790772767")}},
 			{Number: new(3), Head: &gogithub.PullRequestBranch{Ref: new("ar2_1790772767_v2.0.0")}},
 			{Number: new(2), Head: &gogithub.PullRequestBranch{Ref: new("ar2_1790772767__needs-definition")}},
-		})
+		}); err != nil {
+			t.Error(err)
+		}
 	}))
 	t.Cleanup(srv.Close)
 	gh, err := gogithub.NewClient(gogithub.WithURLs(new(srv.URL+"/"), nil))

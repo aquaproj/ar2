@@ -1522,7 +1522,7 @@ func write(dir, pkgName, version string, reg *generate.Registry) error {
 	if err != nil {
 		return err //nolint:wrapcheck // the error says what it couldn't marshal
 	}
-	if err := os.WriteFile(path, b, filePerm); err != nil {
+	if err := os.WriteFile(path, b, filePerm); err != nil { //nolint:gosec // registry.json is public data meant to be read; --output (os.Create) writes it no less readable
 		return fmt.Errorf("write registry.json: %w", err)
 	}
 	return nil

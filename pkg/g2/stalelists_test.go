@@ -44,7 +44,7 @@ func TestClient_StaleVersionsLists(t *testing.T) {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"sha": "pkgs", "tree": []any{
+		if err := json.NewEncoder(w).Encode(map[string]any{"sha": "pkgs", "tree": []any{
 			tree("01", "s1"), tree("01/1790000001", "p1"), tree("01/1790000001/versions", "a"),
 			tree("01/1790000001/versions/v1.0.0", "x"),
 			map[string]string{"path": "01/1790000001/versions/v1.0.0/registry-1.json", "type": "blob", "sha": "y"},
@@ -54,7 +54,9 @@ func TestClient_StaleVersionsLists(t *testing.T) {
 			tree("05/1790000005", "p5"), tree("05/1790000005/versions", "e"),
 			tree("06/1790000006", "p6"),
 			tree("07/not-a-package", "p7"),
-		}})
+		}}); err != nil {
+			t.Error(err)
+		}
 	}))
 	t.Cleanup(srv.Close)
 	gh, err := gogithub.NewClient(gogithub.WithURLs(new(srv.URL+"/"), nil))

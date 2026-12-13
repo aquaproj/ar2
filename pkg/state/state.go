@@ -77,6 +77,14 @@ type Waiting struct {
 	Failed map[string]bool `json:"failed,omitempty"`
 }
 
+// New creates an empty state.
+func New() *State {
+	return &State{
+		SchemaVersion: SchemaVersion,
+		Packages:      map[string]*Package{},
+	}
+}
+
 // Wait indexes a version that waits for environments until the time. A version generated
 // again starts over.
 //
@@ -325,14 +333,6 @@ func Fingerprint(versions []string) string {
 
 // SchemaVersion is the current schema version of the state.
 const SchemaVersion = "0.1.0"
-
-// New creates an empty state.
-func New() *State {
-	return &State{
-		SchemaVersion: SchemaVersion,
-		Packages:      map[string]*Package{},
-	}
-}
 
 // Write writes the state to path.
 func Write(path string, s *State) error {

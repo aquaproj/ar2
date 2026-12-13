@@ -39,6 +39,12 @@ type Controller struct {
 	maxReads   int
 }
 
+// New creates a Controller. automerge may be nil, and then the pull request waits for
+// somebody. blobs reads the lists when no ids are given, to find the ones behind.
+func New(registry Registry, automerge AutoMerger, blobs g2.Blobs, baseBranch string) *Controller {
+	return &Controller{g2: registry, automerge: automerge, blobs: blobs, baseBranch: baseBranch}
+}
+
 // DryRun makes Update say which lists are behind and commit nothing.
 func (c *Controller) DryRun() {
 	c.dryRun = true
@@ -55,12 +61,6 @@ func (c *Controller) DryRun() {
 // next one finds the lists still behind and goes on from there.
 func (c *Controller) LimitReads(n int) {
 	c.maxReads = n
-}
-
-// New creates a Controller. automerge may be nil, and then the pull request waits for
-// somebody. blobs reads the lists when no ids are given, to find the ones behind.
-func New(registry Registry, automerge AutoMerger, blobs g2.Blobs, baseBranch string) *Controller {
-	return &Controller{g2: registry, automerge: automerge, blobs: blobs, baseBranch: baseBranch}
 }
 
 var errNotID = errors.New("not a package id")
