@@ -174,9 +174,9 @@ func TestCompareAgainst_notFromReleaseAsBefore(t *testing.T) {
 	}
 }
 
-// The signing a new version is compared with at publishing isn't changed: the old musl entry
-// and the new libc=musl one aren't compared, as they weren't.
-func TestCompareAgainst_oldMuslSigningAsBefore(t *testing.T) {
+// The old musl entry named no variant, so every machine of the platform used it: both entries
+// the platform split into are held to its signing, the glibc one too.
+func TestCompareAgainst_oldMuslSigningSplit(t *testing.T) {
 	t.Parallel()
 	old := armBuild(oldMusl)
 	old.Cosign = signed("linux", "arm64", "cosign").Cosign
@@ -184,8 +184,12 @@ func TestCompareAgainst_oldMuslSigningAsBefore(t *testing.T) {
 	compareAgainst(discardLogger(), "cachix/secretspec", v, &comparison{
 		tag: "v0.21.1", reg: registryOf(old), record: true, now: genTime, pkgName: "cachix/secretspec",
 	})
-	if len(v.LostSigning) != 0 {
-		t.Errorf("lost signing %v", v.LostSigning)
+	want := []string{
+		"linux/arm64/libc=glibc: cosign (linux/arm64 in the version before)",
+		"linux/arm64/libc=musl: cosign (linux/arm64 in the version before)",
+	}
+	if diff := cmp.Diff(want, v.LostSigning); diff != "" || !v.NeedsReview {
+		t.Errorf("needs review %v, lost signing (-want +got):\n%s", v.NeedsReview, diff)
 	}
 }
 
