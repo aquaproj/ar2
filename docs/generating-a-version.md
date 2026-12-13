@@ -1,0 +1,191 @@
+# Generating a version
+
+What ar2 does with one version of one package: which asset it picks for each environment,
+what it checks, what it writes, and what happens to the pull request and the issues when
+something can't be decided or doesn't verify. Which versions get generated, and when, is
+not covered here.
+
+A version becomes one `registry.json` in aqua-registry-g2, generated from the release's own
+asset list. The package's
+`registry.yaml` holds only what the release can't tell: a filter, the path of a command in
+an archive, who signs it.
+
+## Choosing an asset for each environment
+
+An environment is an os, an arch and, on Linux, a libc.
+
+- The candidates are the release's assets, narrowed by the definition's `all_assets_filter`
+  and, for a range of versions, `asset_filters`. Checksum files, signatures and attestations
+  are never candidates, and neither is an asset whose upload didn't finish.
+- A release whose assets changed in the last hour is left for a later run, since its upload
+  may still be going on. A run that names the package doesn't wait.
+- The os, arch and libc are read from each asset's name. `.exe`, `.dmg` and `.pkg` say the
+  os, `alpine` says linux with musl, and `gnu` / `glibc` / `musl` say the libc. A name that
+  says no libc gives no `variants`, except that a build named `static` beside one that isn't
+  is taken as musl and the other as glibc.
+- When an environment has more than one candidate, the first of these that tells them apart
+  decides:
+  1. An archive over a raw file.
+  2. The closer match of the name.
+  3. The build over a file named after it, such as its SBOM.
+  4. The name with the version in it over the same name without (`ko_0.15.4_Darwin_x86_64.tar.gz`
+     over `ko_Darwin_x86_64.tar.gz`).
+  5. The asset named for a command of the package and nothing more (`kcp_...` over
+     `kcp-front-proxy_...`).
+  6. The format the definition declares for the environment, or else a fixed order that
+     starts with `tar.gz`. These are the same build in two formats.
+- A macOS asset whose name says no arch serves both amd64 and arm64, unless an asset naming
+  the arch is there. A Linux or Windows one serves amd64.
+- macOS and Windows on arm64 without an arm64 build get the amd64 build, with `rosetta2` /
+  `windows_arm_emulation`.
+- When a name's arch is ambiguous (`arm` that may be 32-bit, or an amd64 build that may run
+  only on arm64), the downloaded binary's header decides. If it doesn't match, macOS and
+  Windows on arm64 fall back to the amd64 build, and a Linux environment is left without one.
+- An asset whose name says no os can be placed in an environment by the definition's
+  `asset_rules`. That replaces whatever the name would have picked.
+
+Candidates that none of the above tells apart are a tie. The environment is left out, and
+the version is generated for the others. The fix is a filter in the definition that keeps
+only the right asset.
+
+`supported_envs` doesn't keep an asset out: a build whose name says its arch is taken
+whatever the list says. What the list decides is narrower: a tie, or an asset whose name
+says no arch, in an environment outside it is dropped without a word, and an environment in
+it is the one a new version waits for when its asset isn't there yet (see
+[Environments a version is waiting for](#environments-a-version-is-waiting-for)).
+
+## The files in the asset
+
+The archive is opened, and the command is the one file that matches `files[].name` and can
+be run: an ELF, Mach-O or PE binary, a script starting with `#!`, or on Windows a `.bat`,
+`.cmd` or `.ps1`. That file is written as `src`. If there is none, or more than one, the
+environment is left out. A `src` the definition writes is used as it is when the archive has
+it.
+
+- A raw asset is the command itself. One that can't be run waits for a person.
+- A format the machine can't open (a `.dmg` or `.pkg` on Linux) isn't opened: its checksum
+  and signature are checked, and its `files` aren't.
+- A `src` that changed from the version before doesn't stop auto-merge.
+
+## What registry.yaml keeps
+
+When ar2 first takes a package over from [aqua-registry](https://github.com/aquaproj/aqua-registry),
+it writes the package's `registry.yaml` from aqua-registry's definition, keeping only what a
+release can't be read for. A person edits it from then on.
+
+- Kept: the name, type and repository, `version_prefix` and `version_filter`, the
+  description and link, `files`, aliases, the signing and attestation settings, and
+  `supported_envs`.
+- `all_assets_filter`, `asset_filters` and `asset_rules` come from aqua-registry's scaffold
+  settings or are made from its asset name templates.
+- If the definition doesn't say who signs the releases, the signer of the release ar2
+  looked at is written into it. Every later version is verified against that signer.
+- Dropped: the checksum settings, `replacements` that are spellings ar2 already reads,
+  `overrides` that only select an environment, and a `format` the asset name already says.
+  `ar2 tidy` also takes out the asset of a libc variant whose name says the libc.
+- Only `github_release` is trimmed. A definition of another type is kept as it is, without
+  its checksum settings.
+
+## Checksums and signatures
+
+- Every entry carries the digest of the asset itself. A digest that differs from the one
+  GitHub reports is treated as tampering.
+- A cosign signature or bundle beside an asset is verified, and the signer it names (the
+  workflow and the issuer) is written into the entry. A signer other than the one the
+  definition names fails verification, which is treated as tampering. Signing settings the
+  definition writes win over what is inferred. minisign is never inferred.
+- SLSA provenance is inferred when the definition says nothing about it: the asset's own,
+  or else the one for the whole release. A packslip bundle is inferred too.
+- GitHub artifact attestations aren't inferred. If the definition declares them and the
+  release has none, the entry goes without them and the version waits for a person.
+- A checksum file signed with cosign is verified, and every entry's digest is held to it. A
+  checksum file nobody signed vouches for nothing and isn't read.
+- Signatures and signed checksum files are inferred only for releases on GitHub, not on
+  GitLab or the other forges.
+
+## libc
+
+Two things are recorded, and aqua picks the entry when it installs:
+
+- `variants`: the libc the asset's name says.
+- `linked_libc`: the libc the binary is actually linked against, read from it: `static`,
+  `glibc` or `musl`.
+
+A release naming both a glibc and a musl build has no entry without `variants`. When no
+entry matches the machine's libc, aqua uses a `static` one.
+
+## When something goes wrong
+
+| What happened | Pull request | Auto-merge | Issue |
+|---|---|---|---|
+| A server error, a rate limit, a dropped connection | None; tried again later | - | `transient-failure`, once the same version has failed 3 runs in a row |
+| A digest, a signature or a signed checksum that doesn't match | None: the whole version stops | - | `integrity` |
+| A tie, or no single runnable file, in an environment | Opened without the environment | On | `missing-environment` |
+| The release has nothing for an environment | Opened without the environment | On | None |
+| Something that needs a person (below) | Opened, labelled `needs-review` | Off | None |
+| Every environment ties | None, until the definition or ar2's aqua changes | - | `missing-environment` |
+| Nothing can be published, and an archive lacks a file the definition names | One per package, labelled `needs-definition` | Off | None |
+| The release has assets for no environment, or all of them are refused | None, until the definition, ar2 or its aqua changes | - | None |
+| The release has no assets at all, a day after it was published | None, and the version isn't tried again | - | None |
+| The pull request changes a `registry.json` already published | Labelled `replaces-published` | Off | None |
+
+- An environment the version before had is never just left out. A new release waits for it
+  (next section). Otherwise the version is left for a person, as one covering fewer
+  environments.
+- For a type other than `github_release`, an asset refused by the server may be a mistake
+  in the definition, so it goes to the `missing-environment` issue.
+- What needs a person: the version can be verified with less than the one before it, covers
+  fewer environments, gains an environment through an asset named unlike the others, has a
+  raw asset that can't be run, lacks attestations the definition declares, or had a check
+  that couldn't run. So does a package taken over from aqua-registry with a
+  `version_constraint` that couldn't be converted, or without a definition there. Once a
+  package is in the registry, its versions waiting for a person share one pull request.
+- An environment gained through an asset named like the others merges itself.
+- A transient failure is counted per version. The count starts again when the version
+  succeeds or fails for another reason.
+- The exception to `replaces-published` is a pull request that only adds the entries a
+  file was waiting for, or takes them out of `pending`, and leaves every published entry as
+  it was. It merges itself, unless an entry it adds needs a person.
+
+## Environments a version is waiting for
+
+Right after a release, some assets may not be uploaded yet. A version isn't held back for
+them.
+
+- This applies to a new release only: one published in the last 3 days, or for a package
+  whose versions are tags, one newer than every version the registry holds. It applies only
+  to an environment the version before had, whose asset isn't in the release or is refused.
+  A tie, a wrong arch or a missing file is handled as above.
+- The environments ar2 could get are published. The rest are recorded in the file's
+  `pending`, with a deadline 3 days after the version was first generated, which is never
+  extended. They aren't a reason to wait for a person.
+- Until the deadline, each run tries them again if an hour has passed since the last try.
+  An environment it can get is added by a pull request (one per version) that merges itself
+  unless an entry it adds needs a person.
+- An asset that turns up but fails its checksum or signature, after an hour for an upload
+  in progress to finish, is taken out of `pending` and goes to the `missing-environment`
+  issue at once.
+- An environment still pending at the deadline goes to the `missing-environment` issue and
+  isn't tried again. One whose pull request is still open then stays with that pull request
+  instead. A version merged after its deadline has what it still had pending put in the
+  issue by the next run.
+- The next version counts an environment pending in the one before it as one it had.
+- macOS and Windows on arm64 that had their own build wait for it rather than taking the
+  amd64 build, until 24 hours before the deadline.
+- A version a person generates again never has `pending`.
+
+## The issues
+
+There is one issue per package for each label: `missing-environment`, `integrity` and
+`transient-failure`. While it is open, ar2 adds a comment to it rather than opening another,
+and records which versions and environments it is about in a part the rendered issue
+doesn't show.
+
+`ar2 close-issues` closes an issue once everything it records is resolved:
+
+- `missing-environment`: the served `registry.json` has the environment again, which is
+  what generating the version again under a fixed definition does.
+- `integrity` and `transient-failure`: the version is served.
+
+A version taken out of the registry doesn't resolve its `missing-environment` issue: a
+person closes it. An issue without the record, one written before ar2 kept it, stays open.
