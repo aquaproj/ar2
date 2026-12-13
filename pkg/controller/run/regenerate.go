@@ -62,6 +62,11 @@ type RegenerateInput struct {
 // generated under it, and a run won't touch them: it generates what is missing.
 // Fixing the definition is only half of it, and the other half is this.
 //
+// It works on whole versions, not on the environments a fix was for. Generating is
+// deterministic, so a version generated again under the fixed definition differs from
+// what is served only in the environments the fix touched, and the pull request shows
+// just those.
+//
 // It lives beside the loop because it is the same pipeline -- generate, verify,
 // check the attestations, render the templates -- and it is a separate command
 // because of what it can do. A run only ever adds, so a cron can be trusted with it;
