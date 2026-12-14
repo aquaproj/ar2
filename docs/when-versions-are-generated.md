@@ -48,7 +48,9 @@ each package it holds:
 - the wait after a download took too long
 
 It doesn't hold the versions aqua-registry-g2 has: a run asks the repository for those. A
-package aqua-registry has gained joins the state at the start of the next run. `ar2 init`
+package aqua-registry has gained joins the state at the start of the next run. A run that
+finds no state starts from an empty one, and every package in aqua-registry joins it with
+no turns. `ar2 init`
 reads every star count again, but it builds the state anew, and every other record above is
 lost.
 
@@ -228,7 +230,7 @@ For a named package:
 | `repository` | The GitHub repository the state holds for it. Not shown when there is none. |
 | `stars` | The star count from when it joined the state. |
 | `turns` | Its count of turns. |
-| `behind the order by` | Its turns minus the lap. Despite the name, a positive number is ahead. 0: still waiting for this lap's turn. 1: has had it. Negative: out of the order (in `ignored_packages`, or a template), or kept from its turns by New releases every run. Any negative number is two or more behind the most turns, so a package in the order that shows one is moved to the back of the lap on the next run. |
+| `turns past the lap` | Its turns minus the lap. 0: still waiting for this lap's turn. 1: has had it. Negative: out of the order (in `ignored_packages`, or a template), or kept from its turns by New releases every run. Any negative number is two or more behind the most turns, so a package in the order that shows one is moved to the back of the lap on the next run. |
 | `holds every version swept` | Whether it held every version the sweep saw, the last time it was worked on (in New releases, or on a turn that walked). For a package with no sweep, whether it held what the walk read. A release seen since doesn't change it until the package is worked on again, so it is stale for a package that waits, is passed over, or whose turns do nothing. |
 | `holds the whole history` | See [When a history is walked](#when-a-history-is-walked). |
 | `history walked` | When the history was last walked, or `never`. |
@@ -242,7 +244,7 @@ For the whole registry:
 
 | Line | Meaning |
 |---|---|
-| `packages in the order` | Despite the name, packages the state holds other than templates, including those in `ignored_packages`. |
+| `packages` | Packages the state holds, other than templates, including those in `ignored_packages`. |
 | `holding every version` | Packages where both `holds every version swept` and `holds the whole history` are true. |
 | `no run has reached` | Packages with no turns. |
 | `history never walked` | Packages, other than templates, whose history was never walked. |

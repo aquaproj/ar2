@@ -7,7 +7,8 @@ package state
 // anything at all, and says nothing about the ones still waiting for a turn or the ones
 // whose history hasn't been walked.
 type Progress struct {
-	// Packages is how many packages are in the order.
+	// Packages is how many packages the state holds, other than templates. Ignored packages
+	// are counted: the configuration leaves them out of a run, not out of the state.
 	Packages int
 	// CaughtUp is how many hold every version: the newest ones their last sweep saw
 	// upstream, and their whole history as their last walk read it. Holding the newest
