@@ -278,12 +278,12 @@ func TestRetryVersion_reopeningFailed(t *testing.T) {
 }
 
 // The pull request opened again for review says what an earlier try stopped waiting for, and
-// what closing it does.
+// what closing it does, and records it: closing it keeps it, though the pull request that first
+// stopped waiting for it went unrecorded, opened before ar2 recorded them.
 func TestRetryVersion_reopenedSaysStopped(t *testing.T) {
 	t.Parallel()
 	k := newKeptRetry(t)
 	k.onBranch(t, nil, []string{"windows/amd64"})
-	k.w.Stopped = map[string]bool{"windows/amd64": true}
 	k.results["linux/amd64"] = &tried{entries: entriesOf("linux/amd64"), review: notes("its asset is named unlike the version's other assets")}
 	k.run(t, true)
 	if k.reg.created != 1 || !cmp.Equal(k.reg.closed, []int{7}) {

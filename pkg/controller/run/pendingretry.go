@@ -562,7 +562,9 @@ func (c *Controller) openAdded(ctx context.Context, r *runState, logger *slog.Lo
 		return false
 	}
 	r.inFlight[a.branch] = struct{}{}
-	recordStopped(a.w, a.tampered)
+	// What its description says closing it keeps, which for one opened again for review is
+	// also what an earlier try stopped waiting for on the branch.
+	recordStopped(a.w, stoppedOn(a))
 	logger.Info("opened a pull request adding environments the version waited for",
 		"number", pr.GetNumber(), "added", strings.Join(a.got, ", "), "needs_review", len(review) > 0)
 	if len(review) > 0 {
