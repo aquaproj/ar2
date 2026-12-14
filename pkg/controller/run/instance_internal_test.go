@@ -146,6 +146,14 @@ func TestController_noRepository(t *testing.T) { //nolint:funlen
 		RepoOwner: "example", RepoName: "cli",
 		GitHubArtifactAttestations: &aquaregistry.GitHubArtifactAttestations{},
 	}}
+	// And so are those one environment declares.
+	attestedOnWindows := &aquag2.Config{PackageInfo: &aquaregistry.PackageInfo{
+		Name: "_go/sigsum.org/sigsum-go#cmd/sigsum-key", Type: aquaregistry.PkgInfoTypeGoInstall,
+		Path: "sigsum.org/sigsum-go/cmd/sigsum-key", RepoOwner: "sigsum", RepoName: "sigsum-go",
+		Overrides: []*aquaregistry.Override{
+			{GOOS: "windows", GitHubArtifactAttestations: &aquaregistry.GitHubArtifactAttestations{}},
+		},
+	}}
 	claim := &aquag2.Config{PackageInfo: &aquaregistry.PackageInfo{Name: "example/cli"}}
 	httpNoRepo := &aquag2.Config{PackageInfo: &aquaregistry.PackageInfo{
 		Name: "example/cli", Type: "http", URL: "https://example.com/{{.Version}}",
@@ -175,6 +183,7 @@ func TestController_noRepository(t *testing.T) { //nolint:funlen
 		"gitlab.com, older versions moved":  {cfg: gitLabMoved},
 		"gitlab.com, older versions' files": {cfg: gitLabFiles, wantDef: true},
 		"attestations elsewhere":            {pkgName: "example.org/cli", cfg: attestedElsewhere},
+		"attestations on one environment":   {cfg: attestedOnWindows},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

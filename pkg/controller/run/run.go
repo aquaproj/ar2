@@ -786,18 +786,29 @@ func onAnyInstance(cfg *aquag2.Config) bool {
 // Two things are read from the repository the package's name begins with, not the
 // definition's: a github_release package's release, with the signing and checksum files
 // inferred from it, and the artifact attestations of any package whose definition declares
-// them. A package the state holds no repository for is rarely named after one --
+// them, for every environment or for some through its overrides. A package the state holds
+// no repository for is rarely named after one --
 // _go/sigsum.org/sigsum-go#cmd/... -- so taking the definition's into the state would list
 // the versions of one repository and read the releases or the attestations of another: a
 // failure every lap, every version left for review, or somebody else's. A version that reads
 // neither, such as a go_install one, takes nothing from the name.
 func releaseReadFrom(pkgName string, entry *aquaregistry.PackageInfo) bool {
-	if entry.Type != aquaregistry.PkgInfoTypeGitHubRelease && !entry.GitHubArtifactAttestations.GetEnabled() {
+	if entry.Type != aquaregistry.PkgInfoTypeGitHubRelease && !attested(entry) {
 		return true
 	}
 	owner, rest, ok := strings.Cut(pkgName, "/")
 	name, _, _ := strings.Cut(rest, "/")
 	return ok && owner == entry.RepoOwner && name == entry.RepoName
+}
+
+// attested says whether any environment of a version that resolves to entry declares artifact
+// attestations: the entry itself, or one of its per-environment overrides, which the entry
+// generated for that environment carries.
+func attested(entry *aquaregistry.PackageInfo) bool {
+	return entry.GitHubArtifactAttestations.GetEnabled() ||
+		slices.ContainsFunc(entry.Overrides, func(o *aquaregistry.Override) bool {
+			return o.GitHubArtifactAttestations.GetEnabled()
+		})
 }
 
 // onInstance is the definition of a package without a repository in the state that this
