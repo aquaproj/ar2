@@ -721,20 +721,53 @@ func (c *Controller) noRepository(ctx context.Context, logger *slog.Logger, cand
 	if aquaregistry.OnInstanceType(cfg.Type) {
 		return onInstance(logger, candidate.Name, cfg), nil
 	}
-	if cfg.RepoOwner == "" || cfg.RepoName == "" {
+	if !takeRepository(logger, candidate, cfg) {
 		return nil, nil //nolint:nilnil
 	}
-	// A GitHub repository, which from now on is the package's as if aqua-registry had given
-	// it: the sweep reads it from the next run, and so does the check of its id. Like any
-	// repository the state holds, it isn't changed when the definition is, short of a rename.
-	logger.Info("the state takes the package's repository from its definition",
-		"package", candidate.Name, "repository", cfg.RepoOwner+"/"+cfg.RepoName)
-	pkg.RepoOwner, pkg.RepoName = cfg.RepoOwner, cfg.RepoName
 	def := &definition{config: cfg, held: true}
 	if err := c.checkRepoID(def, pkg.RepoOwner+"/"+pkg.RepoName); err != nil {
 		return nil, err
 	}
 	return def, nil
+}
+
+// takeRepository takes the GitHub repository a definition gives into the state, and says
+// whether it did.
+//
+// From then on the repository is the package's as if aqua-registry had given it: the sweep
+// reads it from the next run, and so does the check of its id. Like any repository the state
+// holds, it isn't changed when the definition is, short of a rename.
+func takeRepository(logger *slog.Logger, candidate *Candidate, cfg *aquag2.Config) bool {
+	if cfg.RepoOwner == "" || cfg.RepoName == "" {
+		return false
+	}
+	if !releaseReadFrom(candidate.Name, cfg) {
+		logger.Warn("the definition gives a repository the release isn't read from, so nothing is generated",
+			"package", candidate.Name, "type", cfg.Type, "repository", cfg.RepoOwner+"/"+cfg.RepoName)
+		return false
+	}
+	logger.Info("the state takes the package's repository from its definition",
+		"package", candidate.Name, "repository", cfg.RepoOwner+"/"+cfg.RepoName)
+	candidate.Package.RepoOwner, candidate.Package.RepoName = cfg.RepoOwner, cfg.RepoName
+	return true
+}
+
+// releaseReadFrom says whether generating the package reads its release from the repository
+// the definition gives.
+//
+// A github_release package's release, and the signing and checksum files inferred from it,
+// are read from the repository its name begins with, not the definition's. A package the state
+// holds no repository for is rarely named after one -- _go/sigsum.org/sigsum-go#cmd/... --
+// so taking the definition's into the state would list the versions of one repository and
+// read the releases of another: a failure every lap, or somebody else's release. A type that
+// reads no release, such as go_install, takes nothing from the name.
+func releaseReadFrom(pkgName string, cfg *aquag2.Config) bool {
+	if cfg.Type != aquaregistry.PkgInfoTypeGitHubRelease {
+		return true
+	}
+	owner, rest, ok := strings.Cut(pkgName, "/")
+	name, _, _ := strings.Cut(rest, "/")
+	return ok && owner == cfg.RepoOwner && name == cfg.RepoName
 }
 
 // onInstance is the definition of a package without a repository in the state that this

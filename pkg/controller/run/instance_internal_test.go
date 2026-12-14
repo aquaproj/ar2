@@ -1,6 +1,7 @@
 package run
 
 import (
+	"cmp"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -95,7 +96,7 @@ func TestWalkHistory_instanceStopsAtWant(t *testing.T) {
 // A package the state holds no repository for is generated from this registry's definition
 // when it puts the package on a forge instance or gives a GitHub repository, and from nothing
 // otherwise.
-func TestController_noRepository(t *testing.T) {
+func TestController_noRepository(t *testing.T) { //nolint:funlen
 	t.Parallel()
 	giteaNoHost := &aquag2.Config{PackageInfo: &aquaregistry.PackageInfo{
 		Name: "gitea.com/gitea/tea", Type: aquaregistry.PkgInfoTypeGiteaRelease, RepoOwner: "gitea", RepoName: "tea",
@@ -104,11 +105,18 @@ func TestController_noRepository(t *testing.T) {
 		Name: "_go/sigsum.org/sigsum-go#cmd/sigsum-key", Type: aquaregistry.PkgInfoTypeGoInstall,
 		Path: "sigsum.org/sigsum-go/cmd/sigsum-key", RepoOwner: "sigsum", RepoName: "sigsum-go",
 	}}
+	releaseElsewhere := &aquag2.Config{PackageInfo: &aquaregistry.PackageInfo{
+		Name: "example.org/cli", Type: aquaregistry.PkgInfoTypeGitHubRelease, RepoOwner: "example", RepoName: "cli",
+	}}
+	releaseOwn := &aquag2.Config{PackageInfo: &aquaregistry.PackageInfo{
+		Name: "example/cli", Type: aquaregistry.PkgInfoTypeGitHubRelease, RepoOwner: "example", RepoName: "cli",
+	}}
 	claim := &aquag2.Config{PackageInfo: &aquaregistry.PackageInfo{Name: "example/cli"}}
 	httpNoRepo := &aquag2.Config{PackageInfo: &aquaregistry.PackageInfo{
 		Name: "example/cli", Type: "http", URL: "https://example.com/{{.Version}}",
 	}}
 	for name, tc := range map[string]struct {
+		pkgName      string
 		cfg          *aquag2.Config
 		before       bool
 		wantDef      bool
@@ -123,11 +131,14 @@ func TestController_noRepository(t *testing.T) {
 		"on gitlab.com":        {cfg: gitLabConfig(), before: true, wantDef: true},
 		"gitea without a host": {cfg: giteaNoHost},
 		"a GitHub mirror":      {cfg: mirror, wantDef: true, wantRepo: "sigsum/sigsum-go"},
+		// The release would be read from the name's repository, not the one given.
+		"a release elsewhere": {pkgName: "example.org/cli", cfg: releaseElsewhere},
+		"its own release":     {cfg: releaseOwn, wantDef: true, wantRepo: "example/cli"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			c := &Controller{g2: &definitionRegistry{cfg: tc.cfg}}
-			candidate := &Candidate{Name: "example/cli", Package: &state.Package{Template: tc.before}}
+			candidate := &Candidate{Name: cmp.Or(tc.pkgName, "example/cli"), Package: &state.Package{Template: tc.before}}
 			def, err := c.noRepository(t.Context(), discardLogger(), candidate)
 			if err != nil {
 				t.Fatal(err)
