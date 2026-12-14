@@ -241,8 +241,8 @@ type Package struct {
 	// nothing has to decide when a round ended: a package that has had fewer turns
 	// than another is behind, and that is the whole rule. A package the registry has
 	// just gained starts from the lap the order is on (see Front); starting from none
-	// would put it ahead of everything until it caught up. It still comes first, once,
-	// as a package whose history was never walked.
+	// would put it ahead of everything until it caught up. Its history was never walked,
+	// so it still comes first until its turn on this lap.
 	Round int `json:"round,omitempty"`
 	// LastDeepCheck is when the package's whole history was last walked. Zero means
 	// never, which is what a package that hasn't been backfilled looks like.

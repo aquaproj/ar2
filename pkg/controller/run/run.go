@@ -243,10 +243,9 @@ type Input struct {
 	// Packages are the packages to work through instead of the order. Empty is the
 	// order itself, which is what a scheduled run does.
 	//
-	// A named package is taken over, generated and put to a pull request the way the
-	// order would have. What differs: there are no new releases first, its history is
-	// walked, its share is the whole Limit, and a release whose assets just changed isn't
-	// left for later. Its turn counts only while it is still waiting for this lap's: see
+	// A named package is generated and put to a pull request the way the order would
+	// have, but not on the order's terms: its history is walked and its share is what is
+	// left of Limit. Its turn counts only while it is still waiting for this lap's: see
 	// takeTurn.
 	Packages []string
 	// Limit bounds how many package versions are tried in one run, generated or not: see
@@ -285,11 +284,10 @@ type Input struct {
 // next run asks aqua-registry-g2 what it holds, so whatever didn't make it in is picked up
 // again. The state records the turns and what each package was last found to hold.
 //
-// The limit bounds versions attempted, not versions generated. Counting only what
-// succeeded meant a package that fails for every version — a jar with no platform in
-// its name, say — consumed no budget, so the run worked through all of its versions
-// and then through every other package, spending an entire run's API calls on
-// failures.
+// Limit counts tries, not versions generated. Counting only what succeeded meant a
+// package that fails for every version — a jar with no platform in its name, say —
+// consumed no budget, so the run worked through all of its versions and then through
+// every other package, spending an entire run's API calls on failures.
 func (c *Controller) Run(ctx context.Context, logger *slog.Logger, input *Input) (int, error) {
 	// Whatever the run leaves out is written where the run is read, however it ends.
 	defer c.report(logger, input.State)

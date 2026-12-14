@@ -94,18 +94,18 @@ release's own asset list, and the result is resolved for every supported
 environment the same way aqua resolves it at install time.
 
 Without an argument it works through aqua-registry: new releases first, then each
-package's turn, fewest turns first, newest version first. What
-aqua-registry-g2 already holds is skipped. The state records the turns, so the next run
-continues rather than starting over. How the order works:
+package's turn, fewest turns first, newest version first. What aqua-registry-g2 already
+holds is skipped. The state records the turns, so the next run continues rather than
+starting over. How the order works:
 https://github.com/aquaproj/ar2/blob/main/docs/when-versions-are-generated.md
 
 $ ar2 run --skip-pr --output-dir out
 
-Named packages are worked through instead of the order, taken over, generated and
-put to a pull request as the order would. Each one's history is walked, it may use the
-whole --limit, and a release whose assets just changed isn't left for later. Which is
-what makes it worth naming one -- a package the order reaches in a week, because
-something was fixed and it is the package that was waiting for it.
+Named packages are worked through instead of the order, and generated and put to a
+pull request as the order would. What differs: each one's history is walked, it may use
+what is left of --limit, and a release whose assets just changed isn't left for later.
+Name a package when something was fixed and it is the package that was waiting for it,
+rather than wait the week the order may take to reach it.
 
 $ ar2 run ko-build/ko
 $ ar2 run ko-build/ko sigstore/cosign

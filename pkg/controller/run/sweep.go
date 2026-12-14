@@ -23,9 +23,7 @@ import (
 // which lands further down the list, or a pull request closed without merging. Neither
 // is common enough to pay for on every run and neither would ever be noticed otherwise.
 // A burst bigger than the sweep looks at is noticed by the sweep that sees it: see burst. A
-// definition that changed is noticed the next time it is read, which is when a new release
-// is worked on or the history is walked: see noteDefinition. Until then a package that
-// holds its history and was walked within this age does nothing on its turn.
+// definition that changed is noticed when it is next read: see noteDefinition.
 const deepCheckAge = 7 * 24 * time.Hour
 
 // sweep asks upstream for the newest versions of every package, in batches, and
