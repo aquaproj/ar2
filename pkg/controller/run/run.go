@@ -243,11 +243,13 @@ type Input struct {
 	// Packages are the packages to work through instead of the order. Empty is the
 	// order itself, which is what a scheduled run does.
 	//
-	// Nothing else changes: a named package is taken over, generated and put to a pull
-	// request the way the order would have, whenever its turn came. Its turn counts only
-	// while it is still waiting for this lap's: see takeTurn.
+	// A named package is generated and put to a pull request the way the order would
+	// have, but not on the order's terms: its history is walked and its share is what is
+	// left of Limit. Its turn counts only while it is still waiting for this lap's: see
+	// takeTurn.
 	Packages []string
-	// Limit bounds how many package versions are generated in one run.
+	// Limit bounds how many package versions are tried in one run, generated or not: see
+	// Run.
 	Limit int
 	// Until is when the run stops starting work, so that it finishes and saves what it
 	// did within the time it is given. Zero is no limit.
@@ -276,16 +278,16 @@ type Input struct {
 	AR2Version string
 }
 
-// Run generates registry.json for up to Limit package versions.
+// Run generates registry.json, trying up to Limit package versions.
 //
-// It returns the number generated. Nothing is recorded: the next run asks
-// aqua-registry-g2 what it holds, so whatever didn't make it in is picked up again.
+// It returns the number generated. What is generated isn't recorded in the state: the
+// next run asks aqua-registry-g2 what it holds, so whatever didn't make it in is picked up
+// again. The state records the turns and what each package was last found to hold.
 //
-// The limit bounds versions attempted, not versions generated. Counting only what
-// succeeded meant a package that fails for every version — a jar with no platform in
-// its name, say — consumed no budget, so the run worked through all of its versions
-// and then through every other package, spending an entire run's API calls on
-// failures.
+// Limit counts tries, not versions generated. Counting only what succeeded meant a
+// package that fails for every version — a jar with no platform in its name, say —
+// consumed no budget, so the run worked through all of its versions and then through
+// every other package, spending an entire run's API calls on failures.
 func (c *Controller) Run(ctx context.Context, logger *slog.Logger, input *Input) (int, error) {
 	// Whatever the run leaves out is written where the run is read, however it ends.
 	defer c.report(logger, input.State)

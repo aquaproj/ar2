@@ -23,11 +23,11 @@ type Candidate struct {
 // important first. They are sorted once the packages the order leaves out are gone: see
 // slowestLap.
 //
-// A package the registry holds nothing of yet comes first: see fresh. The registry is no
-// use for a package until it has some version of it, while one it already serves gains
-// little from the next ten versions of its history -- and every package already started
-// takes a turn of up to the run's limit each lap, so a lap is mostly history, and the
-// packages that haven't started waited behind all of it.
+// A package whose history was never walked comes first: see fresh. That is usually one the
+// registry holds nothing of yet, which is no use until it has some version of it, while
+// one it already serves gains little from the next few versions of its history -- and
+// every package already started takes a turn of up to its breadth each lap, so a lap is
+// mostly history, and the packages that haven't started waited behind all of it.
 //
 // After that, whoever has had the fewest turns comes first, so that a run picks up where
 // the last one stopped and every package gets one before any package gets another. A run

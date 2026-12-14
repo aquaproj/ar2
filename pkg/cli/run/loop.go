@@ -25,8 +25,8 @@ import (
 	"github.com/suzuki-shunsuke/slog-util/slogutil"
 )
 
-// loop works through aqua-registry in the order the state gives, generating up to
-// --limit package versions.
+// loop works through aqua-registry in the order the state gives, trying up to --limit
+// package versions.
 func loop(ctx context.Context, logger *slogutil.Logger, gh *gogithub.Client, httpClient *http.Client, args *Args) error {
 	if args.SkipPR && args.OutputDir == "" {
 		return errOutputDirRequired

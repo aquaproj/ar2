@@ -2,8 +2,8 @@
 
 What ar2 does with one version of one package: which asset it picks for each environment,
 what it checks, what it writes, and what happens to the pull request and the issues when
-something can't be decided or doesn't verify. Which versions get generated, and when, is
-not covered here.
+something can't be decided or doesn't verify. Which versions get generated, and when, is in
+[When versions are generated](when-versions-are-generated.md).
 
 A version becomes one `registry.json` in aqua-registry-g2, generated from the release's own
 asset list. The package's

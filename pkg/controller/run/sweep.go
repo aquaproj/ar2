@@ -22,8 +22,8 @@ import (
 // complete appears among them. What it can't see is a release dated in the past,
 // which lands further down the list, or a pull request closed without merging. Neither
 // is common enough to pay for on every run and neither would ever be noticed otherwise.
-// A burst bigger than the sweep looks at, and a definition that changed, are noticed when
-// they happen: see burst and noteDefinition.
+// A burst bigger than the sweep looks at is noticed by the sweep that sees it: see burst. A
+// definition that changed is noticed when it is next read: see noteDefinition.
 const deepCheckAge = 7 * 24 * time.Hour
 
 // sweep asks upstream for the newest versions of every package, in batches, and
