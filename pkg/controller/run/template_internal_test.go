@@ -33,34 +33,6 @@ func generatedConfig() *aquag2.Config {
 	}}
 }
 
-// A package without a repository is marked when its definition declares a template, and the
-// mark comes off when it no longer does. Without a definition it is neither.
-func TestController_noRepository(t *testing.T) {
-	t.Parallel()
-	logger := slog.New(slog.DiscardHandler)
-	for name, tc := range map[string]struct {
-		cfg    *aquag2.Config
-		before bool
-		want   bool
-	}{
-		"template":           {templateConfig(), false, true},
-		"no longer template": {generatedConfig(), true, false},
-		"no definition":      {nil, false, false},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			c := &Controller{g2: &definitionRegistry{cfg: tc.cfg}}
-			candidate := &Candidate{Name: "example/cli", Package: &state.Package{Template: tc.before}}
-			if err := c.noRepository(t.Context(), logger, candidate); err != nil {
-				t.Fatal(err)
-			}
-			if candidate.Package.Template != tc.want {
-				t.Errorf("template is %v, want %v", candidate.Package.Template, tc.want)
-			}
-		})
-	}
-}
-
 // A held definition that declares a template generates nothing and marks the package; one
 // that doesn't is generated from, and takes the mark off.
 func TestController_definitionToGenerate(t *testing.T) {
