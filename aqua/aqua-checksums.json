@@ -1,31 +1,6 @@
 {
   "checksums": [
     {
-      "id": "github_release/github.com/apple/pkl/0.32.2/pkl-linux-aarch64",
-      "checksum": "E60744E17D4DDC0257A35260998B5F98387B5D6A5E868317CCCFBEBE8D962AE3",
-      "algorithm": "sha256"
-    },
-    {
-      "id": "github_release/github.com/apple/pkl/0.32.2/pkl-linux-amd64",
-      "checksum": "874C75484C79ADD77FB2346EA4AB2E8875EEA35FB707894BF5457A2DF5D03DEF",
-      "algorithm": "sha256"
-    },
-    {
-      "id": "github_release/github.com/apple/pkl/0.32.2/pkl-macos-aarch64",
-      "checksum": "466952F0B30C93DFA36393A5B3695159917CE4291E3C936A18A0A240CFBE98E9",
-      "algorithm": "sha256"
-    },
-    {
-      "id": "github_release/github.com/apple/pkl/0.32.2/pkl-macos-amd64",
-      "checksum": "3C4C914A75210D3F3292740B4A8D447F9F832E81B60720BEC57221E884717EEE",
-      "algorithm": "sha256"
-    },
-    {
-      "id": "github_release/github.com/apple/pkl/0.32.2/pkl-windows-amd64.exe",
-      "checksum": "AC3C55C2E43C20964DC5FAF51E47BF73A90150DFE1874AA37753651753EDF201",
-      "algorithm": "sha256"
-    },
-    {
       "id": "github_release/github.com/golangci/golangci-lint/v2.16.0/golangci-lint-2.16.0-darwin-amd64.tar.gz",
       "checksum": "7710AB59DE86192B35EC8426689C2F872A76EE4BD9BB32D1B5250A46BCDBE073",
       "algorithm": "sha256",
