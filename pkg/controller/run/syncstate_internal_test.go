@@ -139,7 +139,7 @@ func TestSyncState_joinsTheCurrentLap(t *testing.T) {
 	// stars decide where it sits, rather than ahead of the whole registry or behind
 	// all of it.
 	got := make([]string, 0, len(s.Packages))
-	for _, candidate := range order(s) {
+	for _, candidate := range sorted(s) {
 		got = append(got, candidate.Name)
 	}
 	want := []string{"junegunn/fzf", "suzuki-shunsuke/ci", "cli/cli"}

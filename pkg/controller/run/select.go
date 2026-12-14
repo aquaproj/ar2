@@ -19,7 +19,9 @@ type Candidate struct {
 	Package *state.Package
 }
 
-// order returns the packages to process, most important first.
+// sortCandidates puts the candidates in the order a run works through them, most
+// important first. They are sorted once the packages the order leaves out are gone: see
+// slowestLap.
 //
 // A package the registry holds nothing of yet comes first: see fresh. The registry is no
 // use for a package until it has some version of it, while one it already serves gains
@@ -38,16 +40,6 @@ type Candidate struct {
 // without a GitHub repository goes last: its star count is unknown rather than zero,
 // and sorting it among the zero-star packages would put it ahead of packages that are
 // genuinely more used. Some popular packages are delayed by this, which is accepted.
-func order(s *state.State) []*Candidate {
-	candidates := make([]*Candidate, 0, len(s.Packages))
-	for name, pkg := range s.Packages {
-		candidates = append(candidates, &Candidate{Name: name, Package: pkg})
-	}
-	sortCandidates(candidates)
-	return candidates
-}
-
-// sortCandidates puts the candidates in the order: see order.
 func sortCandidates(candidates []*Candidate) {
 	lap := slowestLap(candidates)
 	slices.SortFunc(candidates, func(a, b *Candidate) int {
@@ -55,8 +47,28 @@ func sortCandidates(candidates []*Candidate) {
 	})
 }
 
-// slowestLap is the fewest turns any package whose history was walked has had, which is
-// the lap the order is in. With no such package every package is fresh, and it is -1.
+// fromState makes a candidate of every package in the state, in no particular order.
+func fromState(s *state.State) []*Candidate {
+	candidates := make([]*Candidate, 0, len(s.Packages))
+	for name, pkg := range s.Packages {
+		candidates = append(candidates, &Candidate{Name: name, Package: pkg})
+	}
+	return candidates
+}
+
+// slowestLap is the fewest turns any of the candidates whose history was walked has had,
+// which is the lap the order is in. With no such package every package is fresh, and it is
+// -1.
+//
+// Only the candidates count, so they are sorted once the packages the order leaves out are
+// gone: a package the registry ignores, or serves as a template, stops counting turns while
+// it is out, and counted here it holds the lap where it left.
+//
+// A run naming packages keeps the templates among its candidates, and they count here. That
+// is what keeps rejoin working: a walked template left out of the lap would be behind it,
+// so not fresh, and sorted after the fresh packages, where rejoin, which stops at the first
+// package close to the back, never reaches it. Counted, it holds the lap down, nothing is
+// fresh, and it is first.
 func slowestLap(candidates []*Candidate) int {
 	lap := -1
 	for _, c := range candidates {

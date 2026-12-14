@@ -244,7 +244,8 @@ type Input struct {
 	// order itself, which is what a scheduled run does.
 	//
 	// Nothing else changes: a named package is taken over, generated and put to a pull
-	// request the way the order would have, whenever its turn came.
+	// request the way the order would have, whenever its turn came. Its turn counts only
+	// while it is still waiting for this lap's: see takeTurn.
 	Packages []string
 	// Limit bounds how many package versions are generated in one run.
 	Limit int
@@ -394,7 +395,8 @@ func (c *Controller) runOrder(ctx context.Context, r *runState) {
 		if c.orderStops(r) {
 			return
 		}
-		if !takeTurn(r.logger, candidate) {
+		work, counted := takeTurn(r.logger, r.input.State, candidate, len(r.input.Packages) != 0)
+		if !work {
 			continue
 		}
 		todo, versions := c.todo(r.logger, candidate, r.inFlight, r.moved, r.swept, r.now, len(r.input.Packages) != 0, r.input.AR2Version)
@@ -402,8 +404,7 @@ func (c *Controller) runOrder(ctx context.Context, r *runState) {
 			continue
 		}
 		if !c.budgetLeft(ctx, r.logger) {
-			// The package didn't get its turn, so it keeps its place for the next run.
-			candidate.Package.Round--
+			giveBack(candidate, counted)
 			return
 		}
 		n, tried, err := c.runPackage(ctx, r.logger, r.input, candidate, r.input.Limit-r.attempted, todo, versions, false, r.breadth, r.inFlight)
@@ -461,20 +462,51 @@ func stopStarting(logger *slog.Logger, input *Input, attempted int) bool {
 	return false
 }
 
-// takeTurn gives the package its turn, and says whether it is to be worked on in it.
+// takeTurn gives the package its turn, and says whether it is to be worked on in it and
+// whether the turn was counted.
 //
 // The run reached the package, so it goes behind the ones it hasn't. Not whether there
 // was anything to do, and not whether it worked: a package that fails every time would
 // otherwise take the same share of every run. One whose download took too long last time
 // waits a few laps before it is tried again.
-func takeTurn(logger *slog.Logger, candidate *Candidate) bool {
+//
+// A run naming the package counts its turn only while the package is still waiting for
+// this lap's, which is what the order would have given it. One that has had this lap's
+// turn is worked on without counting another. Counting it put it two laps ahead of the
+// packages still waiting, and the next run of the order took them for packages that had
+// been out of the order and moved every one of them to the back: a single run naming a
+// package cost the rest of the lap its turn. The lap is the one 'ar2 state' shows, and
+// it is read again for each package, since a turn the run has just counted can finish it.
+func takeTurn(logger *slog.Logger, s *state.State, candidate *Candidate, named bool) (bool, bool) {
+	if named {
+		if lap := s.Front(); candidate.Package.Round > lap {
+			logger.Info("the package has had this lap's turn, so naming it doesn't count another",
+				"package", candidate.Name, "turns", candidate.Package.Round, "lap", lap)
+			if slowWaiting(candidate) {
+				// The wait is counted in turns, so a turn that isn't counted leaves it as
+				// it was.
+				logger.Debug("the package waits after a download took too long", "package", candidate.Name,
+					"turns", candidate.Package.Round, "until", candidate.Package.WaitUntil)
+				return false, false
+			}
+			return true, false
+		}
+	}
 	candidate.Package.Round++
 	if candidate.Package.Round <= candidate.Package.WaitUntil {
 		logger.Debug("the package waits after a download took too long", "package", candidate.Name,
 			"turns", candidate.Package.Round, "until", candidate.Package.WaitUntil)
-		return false
+		return false, true
 	}
-	return true
+	return true, true
+}
+
+// giveBack undoes a turn the run counted but couldn't start, so the package keeps its
+// place for the next run. A turn that wasn't counted leaves nothing to undo.
+func giveBack(candidate *Candidate, counted bool) {
+	if counted {
+		candidate.Package.Round--
+	}
 }
 
 // waiting says whether the package is waiting after a download took too long, as takeTurn
@@ -573,13 +605,20 @@ func (c *Controller) passedOver(logger *slog.Logger, candidate *Candidate, inFli
 func (c *Controller) candidates(logger *slog.Logger, input *Input, cfg *g2.RegistryConfig) []*Candidate {
 	// Dropped before the sweep, so that a repository nobody expects to answer isn't
 	// asked about either.
-	ordered := order(input.State)
+	ordered := fromState(input.State)
 	if len(input.Packages) == 0 {
 		// A run naming packages reads their definitions whatever the state says, which is
 		// how a package that stopped being a template is noticed.
 		ordered = withoutTemplates(logger, ordered)
 	}
-	candidates := rejoin(logger, ignore(logger, ordered, cfg))
+	ordered = ignore(logger, ordered, cfg)
+	// Sorted only now that it holds what the order works through. Which packages are
+	// fresh depends on the fewest turns of those whose history was walked, and a package
+	// left out of the order stops counting turns: one ignored since October held that at
+	// 42 while the order was at 475, so no package was fresh, and the packages the
+	// registry had just gained waited their lap like the rest.
+	sortCandidates(ordered)
+	candidates := rejoin(logger, ordered)
 	return only(logger, candidates, input.Packages)
 }
 
