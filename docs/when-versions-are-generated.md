@@ -49,10 +49,9 @@ each package it holds:
 
 It doesn't hold the versions aqua-registry-g2 has: a run asks the repository for those. A
 package aqua-registry has gained joins the state at the start of the next run. A run that
-finds no state starts from an empty one, and every package in aqua-registry joins it with
-no turns. `ar2 init`
-reads every star count again, but it builds the state anew, and every other record above is
-lost.
+finds no state in the container registry starts from an empty one, and every package in
+aqua-registry joins it with no turns. `ar2 init` reads every star count again, but it builds
+the state anew, and every other record above is lost.
 
 ## A run, step by step
 
