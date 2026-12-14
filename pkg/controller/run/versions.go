@@ -90,17 +90,9 @@ func (w *walker) done(end bool) *history {
 func (c *Controller) walkHistory(ctx context.Context, logger *slog.Logger, pkg *state.Package, base *aquaregistry.PackageInfo, def *definition, want int, held func(string) bool) (*history, error) {
 	w := &walker{logger: logger, rules: versionRules(base, def), want: want, held: held}
 	// A package on a forge instance publishes its versions there, and the repository is
-	// the definition's. One page is read and taken for the whole: no package is on one.
+	// the definition's.
 	if info := instanceOf(def, base); info != nil {
-		tags, err := c.instanceVersions(ctx, info)
-		if err != nil {
-			return nil, err
-		}
-		stop, err := w.add(tags)
-		if err != nil {
-			return nil, err
-		}
-		return w.done(!stop), nil
+		return c.walkInstance(ctx, info, w)
 	}
 	if base != nil && base.VersionSource == versionSourceTag {
 		return c.walkTags(ctx, pkg, w, true)
@@ -384,16 +376,40 @@ func instanceOf(def *definition, base *aquaregistry.PackageInfo) *aquaregistry.P
 	return nil
 }
 
-// instanceVersions reads the releases of a package on a forge instance.
+// walkInstance reads the releases of a package on a forge instance, page by page, the way a
+// walk reads GitHub's.
+//
+// One page was all it read, and was taken for the whole history. gitlab.com/gitlab-org/cli
+// has 177 releases and gitlab.com/graphviz/graphviz 130, so the oldest of them were never
+// generated and nothing said they were missing.
+func (c *Controller) walkInstance(ctx context.Context, info *aquaregistry.PackageInfo, w *walker) (*history, error) {
+	for page := 1; ; page++ {
+		tags, last, err := readPage(ctx, c, page, func(ctx context.Context, opts *gogithub.ListOptions) ([]string, *gogithub.Response, error) {
+			return c.instanceVersions(ctx, info, opts)
+		})
+		if err != nil {
+			return nil, err
+		}
+		stop, err := w.add(tags)
+		if err != nil {
+			return nil, err
+		}
+		if stop || last {
+			return w.done(last && !stop), nil
+		}
+	}
+}
+
+// instanceVersions reads one page of the releases of a package on a forge instance.
 //
 // Only its releases: a tag on an instance says nothing this can download, and the
-// version_source that reads tags instead is GitHub's.
-func (c *Controller) instanceVersions(ctx context.Context, info *aquaregistry.PackageInfo) ([]string, error) {
-	opts := &gogithub.ListOptions{PerPage: versionsPerPage}
-	releases, _, err := forge.For(c.httpClient, info.Type, info.GetHost()).
+// version_source that reads tags instead is GitHub's. The instance decides how many a page
+// holds, which may be fewer than asked for: Codeberg answers with fifty at most.
+func (c *Controller) instanceVersions(ctx context.Context, info *aquaregistry.PackageInfo, opts *gogithub.ListOptions) ([]string, *gogithub.Response, error) {
+	releases, resp, err := forge.For(c.httpClient, info.Type, info.GetHost()).
 		ListReleases(ctx, info.RepoOwner, info.RepoName, opts)
 	if err != nil {
-		return nil, fmt.Errorf("list the releases of the instance: %w", err)
+		return nil, nil, fmt.Errorf("list the releases of the instance: %w", err)
 	}
 	versions := make([]string, 0, len(releases))
 	for _, release := range releases {
@@ -402,7 +418,7 @@ func (c *Controller) instanceVersions(ctx context.Context, info *aquaregistry.Pa
 		}
 		versions = append(versions, release.TagName)
 	}
-	return versions, nil
+	return versions, resp, nil
 }
 
 // filterVersions drops the tags that aren't versions of the package.

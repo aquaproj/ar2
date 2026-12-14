@@ -692,19 +692,67 @@ func rejoin(logger *slog.Logger, candidates []*Candidate) []*Candidate {
 	return candidates
 }
 
-// noRepository handles a package without a repository: its definition is read only to see
-// whether the registry serves it as a template, so the state can say what it is.
-func (c *Controller) noRepository(ctx context.Context, logger *slog.Logger, candidate *Candidate) error {
-	served, err := c.servedAsTemplate(ctx, candidate.Name)
+// noRepository is the definition a package the state holds no repository for is generated
+// from, and nil when there is none to generate from.
+//
+// aqua-registry gives such a package as an http or go_install package with no repository, so
+// what it was converted from says nowhere to list its versions. This registry's definition can:
+// a package on a forge instance -- codeberg.org/mergiraf/mergiraf, gitlab.com/gitlab-org/cli --
+// lists them there, and a Go module mirrored to GitHub -- sigsum.org/sigsum-go -- lists them
+// in the mirror's tags. Anything else is left as it was, and so is a package served as a
+// template, which is marked so that the state can say what it is.
+//
+// The definition is the one on the default branch, as for every other package: one only in an
+// open pull request is used once it merges.
+func (c *Controller) noRepository(ctx context.Context, logger *slog.Logger, candidate *Candidate) (*definition, error) {
+	pkg := candidate.Package
+	cfg, err := c.g2.Config(ctx, candidate.Name)
 	if err != nil {
-		return err
+		return nil, fmt.Errorf("get the package definition: %w", err)
 	}
-	if served {
-		markTemplate(logger, candidate.Package, candidate.Name)
+	if g2.IsTemplate(cfg) {
+		markTemplate(logger, pkg, candidate.Name)
+		return nil, nil //nolint:nilnil // nothing to generate, which isn't a failure
+	}
+	pkg.Template = false
+	if cfg == nil || cfg.PackageInfo == nil || g2.IsClaim(cfg) {
+		return nil, nil //nolint:nilnil
+	}
+	if aquaregistry.OnInstanceType(cfg.Type) {
+		return onInstance(logger, candidate.Name, cfg), nil
+	}
+	if cfg.RepoOwner == "" || cfg.RepoName == "" {
+		return nil, nil //nolint:nilnil
+	}
+	// A GitHub repository, which from now on is the package's as if aqua-registry had given
+	// it: the sweep reads it from the next run, and so does the check of its id. Like any
+	// repository the state holds, it isn't changed when the definition is, short of a rename.
+	logger.Info("the state takes the package's repository from its definition",
+		"package", candidate.Name, "repository", cfg.RepoOwner+"/"+cfg.RepoName)
+	pkg.RepoOwner, pkg.RepoName = cfg.RepoOwner, cfg.RepoName
+	def := &definition{config: cfg, held: true}
+	if err := c.checkRepoID(def, pkg.RepoOwner+"/"+pkg.RepoName); err != nil {
+		return nil, err
+	}
+	return def, nil
+}
+
+// onInstance is the definition of a package without a repository in the state that this
+// registry puts on a forge instance, and nil when it says no instance to read.
+//
+// The state keeps no repository for it. What it holds is a GitHub repository: the sweep, the
+// star counts and the repository ids would all read the instance's owner and name from
+// GitHub. Its versions are read on its turn instead, from the definition, and the turn comes
+// once a lap.
+func onInstance(logger *slog.Logger, pkgName string, cfg *aquag2.Config) *definition {
+	if !generate.OnInstance(cfg.PackageInfo) {
+		// Only gitlab_release has a host to fall back on. The owner and the name are the
+		// instance's, so taking them for a GitHub repository would read somebody else's.
+		logger.Warn("the definition puts the package on a forge instance but says no host, so nothing is generated",
+			"package", pkgName, "type", cfg.Type)
 		return nil
 	}
-	candidate.Package.Template = false
-	return nil
+	return &definition{config: cfg, held: true}
 }
 
 // definitionToGenerate is the definition the package's versions are generated from, or nil
@@ -846,17 +894,19 @@ func (c *Controller) runPackage(ctx context.Context, logger *slog.Logger, input 
 // package that has nothing to generate.
 func (c *Controller) turnDefinition(ctx context.Context, logger *slog.Logger, input *Input, candidate *Candidate) (*definition, error) {
 	pkg := candidate.Package
-	if pkg.RepoOwner == "" || pkg.RepoName == "" {
-		// Versions can only be listed for a GitHub repository. Packages without one
-		// need another source and aren't handled yet -- unless the registry serves
-		// them as templates, which most packages without one are.
-		return nil, c.noRepository(ctx, logger, candidate)
-	}
 	// The definition is read once for the package rather than once per version: it
 	// is the same file for all of them, and it decides how they are generated. A
 	// package whose branch has none is converted here, before anything is generated
 	// from it.
-	def, err := c.definitionToGenerate(ctx, logger, input, candidate)
+	var def *definition
+	var err error
+	if pkg.RepoOwner == "" || pkg.RepoName == "" {
+		// Nothing aqua-registry says lists its versions, so only this registry's
+		// definition can.
+		def, err = c.noRepository(ctx, logger, candidate)
+	} else {
+		def, err = c.definitionToGenerate(ctx, logger, input, candidate)
+	}
 	if def == nil || err != nil {
 		return nil, err
 	}
@@ -1243,12 +1293,28 @@ func (c *Controller) tie(logger *slog.Logger, def *definition, candidate *Candid
 	logger.Warn("the release's assets tie in every environment, so the version waits for a filter in the definition",
 		"package", candidate.Name, "version", tag, "error", err.Error())
 	c.problems = append(c.problems, &summary.Problem{Package: candidate.Name, Version: tag, Reason: err.Error()})
-	where := &generate.Registry{Assets: []*generate.Asset{{
-		Type:      aquaregistry.PkgInfoTypeGitHubRelease,
-		RepoOwner: candidate.Package.RepoOwner,
-		RepoName:  candidate.Package.RepoName,
-	}}}
+	where := &generate.Registry{Assets: []*generate.Asset{tiedSource(def, candidate.Package)}}
 	return &version{Version: tag, Excluded: excludedOf(e.Left, where)}
+}
+
+// tiedSource is where the release of a version whose assets tie is, for the record of what it
+// leaves out: the instance the definition puts the package on, or else the GitHub repository
+// the state holds. A package on an instance has no repository in the state, and recorded as
+// GitHub's it would point at nothing, or at somebody else's repository of the same name.
+func tiedSource(def *definition, pkg *state.Package) *generate.Asset {
+	if info := instanceOf(def, nil); info != nil {
+		return &generate.Asset{
+			Type:      info.Type,
+			RepoOwner: info.RepoOwner,
+			RepoName:  info.RepoName,
+			Host:      info.GetHost(),
+		}
+	}
+	return &generate.Asset{
+		Type:      aquaregistry.PkgInfoTypeGitHubRelease,
+		RepoOwner: pkg.RepoOwner,
+		RepoName:  pkg.RepoName,
+	}
 }
 
 // reportStopped says, as issues, what stopped the versions of a package's turn.
