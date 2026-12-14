@@ -95,8 +95,8 @@ the state anew, and every other record above is lost.
    others with the same turns: its star count is unknown rather than zero.
 4. Then the name.
 
-- A package aqua-registry has just gained joins at the lap's count. Its history was never
-  walked, so it comes first.
+- A package aqua-registry has just gained, or one `ar2 add` puts in the state, joins at the
+  lap's count. Its history was never walked, so it comes first, and the next run reaches it.
 - A never-walked package that has had its turn on this lap waits for the rest, so one that
   fails every time takes one turn a lap. "This lap" here is counted over the walked packages
   in the order only, so a package that is out of the order doesn't hold it back.
