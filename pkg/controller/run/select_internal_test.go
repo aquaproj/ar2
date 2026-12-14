@@ -24,7 +24,7 @@ func TestOrder(t *testing.T) {
 		},
 	}
 	got := make([]string, 0, len(s.Packages))
-	for _, c := range order(s) {
+	for _, c := range sorted(s) {
 		got = append(got, c.Name)
 	}
 	// d and e tie on stars and are ordered by name, so that the same state always
@@ -54,7 +54,7 @@ func TestOrder_rounds(t *testing.T) {
 		},
 	}
 	got := make([]string, 0, len(s.Packages))
-	for _, c := range order(s) {
+	for _, c := range sorted(s) {
 		got = append(got, c.Name)
 	}
 	want := []string{"d/waiting2", "c/waiting", "b/seen", "a/popular"}
@@ -192,7 +192,7 @@ func TestRejoin(t *testing.T) {
 		},
 	}
 	got := make([]string, 0, len(s.Packages))
-	for _, candidate := range rejoin(discardLogger(), order(s)) {
+	for _, candidate := range rejoin(discardLogger(), sorted(s)) {
 		got = append(got, candidate.Name)
 	}
 	// The one that was left out is now at the back with the rest, where its stars
@@ -274,7 +274,7 @@ func TestOrder_fresh(t *testing.T) {
 		},
 	}
 	got := make([]string, 0, len(s.Packages))
-	for _, c := range order(s) {
+	for _, c := range sorted(s) {
 		got = append(got, c.Name)
 	}
 	want := []string{"d/new2", "c/new", "a/popular", "e/failing", "b/ahead"}
@@ -293,4 +293,12 @@ func TestSettleFor(t *testing.T) {
 	if got := settleFor(&Input{Packages: []string{"cloudnative-pg/cloudnative-pg/kubectl-cnpg"}}); got != 0 {
 		t.Errorf("a named run waits %v, want nothing", got)
 	}
+}
+
+// sorted is every package in the state in the order, for a state that holds only what the
+// order works through.
+func sorted(s *state.State) []*Candidate {
+	candidates := fromState(s)
+	sortCandidates(candidates)
+	return candidates
 }

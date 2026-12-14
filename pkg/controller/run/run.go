@@ -605,18 +605,18 @@ func (c *Controller) passedOver(logger *slog.Logger, candidate *Candidate, inFli
 func (c *Controller) candidates(logger *slog.Logger, input *Input, cfg *g2.RegistryConfig) []*Candidate {
 	// Dropped before the sweep, so that a repository nobody expects to answer isn't
 	// asked about either.
-	ordered := order(input.State)
+	ordered := fromState(input.State)
 	if len(input.Packages) == 0 {
 		// A run naming packages reads their definitions whatever the state says, which is
 		// how a package that stopped being a template is noticed.
 		ordered = withoutTemplates(logger, ordered)
 	}
 	ordered = ignore(logger, ordered, cfg)
-	// Sorted again now that it holds only what the order works through. Which packages
-	// are fresh depends on the fewest turns of those whose history was walked, and a
-	// package left out of the order stops counting turns: one ignored since October held
-	// that at 42 while the order was at 475, so no package was fresh, and the packages
-	// the registry had just gained waited their lap like the rest.
+	// Sorted only now that it holds what the order works through. Which packages are
+	// fresh depends on the fewest turns of those whose history was walked, and a package
+	// left out of the order stops counting turns: one ignored since October held that at
+	// 42 while the order was at 475, so no package was fresh, and the packages the
+	// registry had just gained waited their lap like the rest.
 	sortCandidates(ordered)
 	candidates := rejoin(logger, ordered)
 	return only(logger, candidates, input.Packages)
