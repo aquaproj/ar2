@@ -49,8 +49,10 @@ $ ar2 state
 
 Named packages are answered for one at a time, which is what "why hasn't this package
 been generated" needs: how many turns it has had, whether it is behind the rest of the
-order, whether it already holds every version the last sweep saw, and whether its history
-has ever been walked.
+order, whether it held every version its sweep saw and its whole history the last time it
+was worked on, and when its history was last walked.
+What each line means:
+https://github.com/aquaproj/ar2/blob/main/docs/when-versions-are-generated.md
 
 $ ar2 state cli/cli suzuki-shunsuke/ghalint
 

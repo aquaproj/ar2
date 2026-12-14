@@ -93,17 +93,19 @@ The asset naming rule is not read from a registry. aqua gr infers it from the
 release's own asset list, and the result is resolved for every supported
 environment the same way aqua resolves it at install time.
 
-Without an argument it works through aqua-registry, most starred package first and
-newest version first, skipping what the state says is already generated. The state
-records progress, so the next run continues rather than starting over.
+Without an argument it works through aqua-registry: new releases first, then each
+package's turn, fewest turns first, newest version first. What
+aqua-registry-g2 already holds is skipped. The state records the turns, so the next run
+continues rather than starting over. How the order works:
+https://github.com/aquaproj/ar2/blob/main/docs/when-versions-are-generated.md
 
 $ ar2 run --skip-pr --output-dir out
 
-Named packages are worked through instead of the order, and nothing else changes:
-each one is taken over, generated and put to a pull request the way the order would
-have, whenever its turn came. Which is what makes it worth naming one -- a package
-the order reaches in a week, because something was fixed and it is the package that
-was waiting for it.
+Named packages are worked through instead of the order, taken over, generated and
+put to a pull request as the order would. Each one's history is walked, it may use the
+whole --limit, and a release whose assets just changed isn't left for later. Which is
+what makes it worth naming one -- a package the order reaches in a week, because
+something was fixed and it is the package that was waiting for it.
 
 $ ar2 run ko-build/ko
 $ ar2 run ko-build/ko sigstore/cosign
@@ -144,7 +146,7 @@ func addFlags(fs *pflag.FlagSet, args *Args) {
 	fs.StringVar(&args.Output, "output", "", "write registry.json to this file instead of standard output")
 	fs.StringVar(&args.RegistryRef, "registry-ref", "main", "the aqua-registry ref the package definition is read from")
 	fs.BoolVar(&args.Verify, "verify", true, "download and extract every asset to check that files[].src matches the archive and to read which libc its executables need")
-	fs.IntVar(&args.Limit, "limit", defaultLimit, "how many package versions to generate in one run")
+	fs.IntVar(&args.Limit, "limit", defaultLimit, "how many package versions to try in one run, whether or not they are generated")
 	fs.DurationVar(&args.TimeBudget, "time-budget", defaultTimeBudget, "how long the run goes on starting work; zero for no limit")
 	fs.StringVar(&args.OutputDir, "output-dir", "", "write registry.json files under this directory")
 	fs.StringVar(&args.StateFile, "state", "", "read the state from this file instead of the container registry")

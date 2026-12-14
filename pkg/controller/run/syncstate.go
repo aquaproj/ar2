@@ -19,8 +19,8 @@ import (
 // run. Adding it here costs one GraphQL request for however few packages are new.
 //
 // Star counts of packages already in the state are left alone. They go stale, but a
-// stale count only shifts the order slightly, and refreshing all of them is what
-// 'ar2 init' is for.
+// stale count only shifts the order slightly. 'ar2 init' reads them all again, but it
+// builds the whole state anew, so the turns and the walks go with it.
 func (c *Controller) SyncState(ctx context.Context, logger *slog.Logger, s *state.State, pkgInfos map[string]*aquaregistry.PackageInfo) (bool, error) {
 	added := newPackages(s, pkgInfos)
 	if len(added) == 0 {
