@@ -25,13 +25,17 @@ The numbers a flag or aqua-registry-g2's `ar2.yaml` sets (`--limit`, `--time-bud
 - The lap: the count of turns the order is on. When every package in the order has had a
   turn on this lap, the lap moves on by one.
 - The sweep: the newest versions of every package, read at the start of every run.
-- Walking a history: reading all of a package's versions, newest first, page by page.
+- New releases: the part of a run that works on packages whose sweep changed, before any
+  turn.
+- Walking a history: reading a package's versions newest first, page by page, past the
+  ones the sweep sees, until the turn has enough to try or the last page is read.
 - Held: what isn't generated again. See [What counts as held](#what-counts-as-held).
 
 ## The state
 
 A run reads the state when it starts and writes it back when it ends, unless it was run
-with `--skip-pr` or ended with an error. The state is the run's memory of the order. For
+with `--skip-pr` or ended with an error (packages aqua-registry has gained are written at
+the start either way). The state is the run's memory of the order. For
 each package it holds:
 
 - its count of turns
@@ -52,8 +56,8 @@ lost.
 
 1. `ignored_packages` and templates are left out. A run naming packages keeps the templates.
 2. The sweep asks GitHub for the 10 newest versions of every package the state holds a
-   GitHub repository for, in a few large queries: releases, or tags when the repository has
-   no release. A package it gets no answer for has no sweep. A package whose repository now
+   GitHub repository for, in a few large queries: releases, or tags for a package whose versions
+   are tags (or whose versions needn't be releases, when the repository has none). A package it gets no answer for has no sweep. A package whose repository now
    answers to another name is moved to that name and isn't worked on in this run.
 3. The environments versions are waiting for are tried again (see
    [Environments a version is waiting for](generating-a-version.md#environments-a-version-is-waiting-for)).
@@ -69,6 +73,9 @@ lost.
      its whole history, and the walk on its turn tries them again.
    - When some weren't tried (their assets are still changing, or the share or the run ran
      out), the sweep isn't recorded, and the next run takes the package here again.
+   - When the package couldn't be worked on at all (an error before any version, or its
+     first pull request still open), the sweep is recorded too, and the package no longer
+     holds its whole history: the walk on its turn tries again.
 5. Turns. Packages are given a turn one at a time in the order. A package worked on in New
    releases doesn't take a turn in the same run, whether it succeeded or failed; one that had
    nothing to try does. On its turn, a package's history is walked if
@@ -221,20 +228,21 @@ For a named package:
 | `repository` | The GitHub repository the state holds for it. Not shown when there is none. |
 | `stars` | The star count from when it joined the state. |
 | `turns` | Its count of turns. |
-| `behind the order by` | Its turns minus the lap. Despite the name, a positive number is ahead. 0: still waiting for this lap's turn. 1: has had it. Negative: out of the order (in `ignored_packages`, or a template), or kept from its turns by New releases every run. Once two or more behind, it is moved to the back of the lap when it is in the order. |
+| `behind the order by` | Its turns minus the lap. Despite the name, a positive number is ahead. 0: still waiting for this lap's turn. 1: has had it. Negative: out of the order (in `ignored_packages`, or a template), or kept from its turns by New releases every run. Any negative number is two or more behind the most turns, so a package in the order that shows one is moved to the back of the lap on the next run. |
 | `holds every version swept` | Whether it held every version the sweep saw, the last time it was worked on (in New releases, or on a turn that walked). For a package with no sweep, whether it held what the walk read. A release seen since doesn't change it until the package is worked on again, so it is stale for a package that waits, is passed over, or whose turns do nothing. |
 | `holds the whole history` | See [When a history is walked](#when-a-history-is-walked). |
 | `history walked` | When the history was last walked, or `never`. |
-| `versions last swept` | The record New releases compare the sweep with. It changes only when the swept versions were all dealt with, so it can be older than the lines above. |
+| `versions last swept` | The record New releases compare the sweep with. It changes once the swept versions were all tried, or the package couldn't be worked on, so it can be older than the lines above. For a package with no sweep, it is what the walk read. |
 | `fails the same way` | A version recorded as failing the same way every time, the ar2 it was recorded under, and why. |
-| `also held under` / `moved to` | A name that moved to another. |
+| `moved to` | This name moved to the one shown. |
+| `also held under` | An old name that moved to this one. |
 | `not in the order: no run will reach it until it is added` | The state has no package by this name. One aqua-registry has just gained joins at the start of the next run; one aqua-registry doesn't have needs `ar2 add`. Shown beside `moved to`, the package is worked on under the new name. |
 
 For the whole registry:
 
 | Line | Meaning |
 |---|---|
-| `packages in the order` | Packages the state holds, other than templates, including those in `ignored_packages`. |
+| `packages in the order` | Despite the name, packages the state holds other than templates, including those in `ignored_packages`. |
 | `holding every version` | Packages where both `holds every version swept` and `holds the whole history` are true. |
 | `no run has reached` | Packages with no turns. |
 | `history never walked` | Packages, other than templates, whose history was never walked. |
