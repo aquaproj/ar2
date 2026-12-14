@@ -55,8 +55,13 @@ func sortCandidates(candidates []*Candidate) {
 	})
 }
 
-// slowestLap is the fewest turns any package whose history was walked has had, which is
-// the lap the order is in. With no such package every package is fresh, and it is -1.
+// slowestLap is the fewest turns any of the candidates whose history was walked has had,
+// which is the lap the order is in. With no such package every package is fresh, and it is
+// -1.
+//
+// Only the candidates count, so they are sorted once the packages the order leaves out are
+// gone: a package the registry ignores, or serves as a template, stops counting turns while
+// it is out, and counted here it holds the lap where it left.
 func slowestLap(candidates []*Candidate) int {
 	lap := -1
 	for _, c := range candidates {
