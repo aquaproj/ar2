@@ -104,7 +104,7 @@ func TestExpire_saidAlready(t *testing.T) {
 	var asked []string
 	c.try = askedTry(&asked)
 	r := &runState{logger: discardLogger(), input: &Input{State: state.New()}, now: genTime, inFlight: map[string]struct{}{}}
-	if !c.expire(t.Context(), r, discardLogger(), "a/b", "v1.1.0", file, genTime) {
+	if !c.expire(t.Context(), r, discardLogger(), "a/b", "v1.1.0", file, genTime, &state.Waiting{}) {
 		t.Fatal("the expiry wasn't said")
 	}
 	if len(asked) != 1 || asked[0] != "linux/amd64" {
@@ -142,7 +142,7 @@ func TestExpire_saidInClosedIssue(t *testing.T) {
 	var asked []string
 	c.try = askedTry(&asked)
 	r := &runState{logger: discardLogger(), input: &Input{State: state.New()}, now: genTime, inFlight: map[string]struct{}{}}
-	if !c.expire(t.Context(), r, discardLogger(), "a/b", "v1.1.0", file, genTime) {
+	if !c.expire(t.Context(), r, discardLogger(), "a/b", "v1.1.0", file, genTime, &state.Waiting{}) {
 		t.Fatal("the version wasn't let go of")
 	}
 	if len(asked) != 0 || len(issues.created) != 0 || len(issues.comments[2]) != 1 {
@@ -165,7 +165,7 @@ func TestExpire_saidUnreadable(t *testing.T) {
 	c := New(ghClient(t), nil, nil, reg, failingAutoMerger{}, nil, nil)
 	c.UseIssues(issues, &fakeSearch{err: errors.New("403 rate limit exceeded")}, "aquaproj", "aqua-registry-g2")
 	r := &runState{logger: discardLogger(), input: &Input{State: state.New()}, now: genTime, inFlight: map[string]struct{}{}}
-	if c.expire(t.Context(), r, discardLogger(), "a/b", "v1.1.0", file, genTime) {
+	if c.expire(t.Context(), r, discardLogger(), "a/b", "v1.1.0", file, genTime, &state.Waiting{}) {
 		t.Error("the version was let go of")
 	}
 	if len(issues.created) != 0 || len(issues.comments) != 0 {

@@ -142,7 +142,7 @@ func (c *Controller) retryVersion(ctx context.Context, r *runState, pkgName, ver
 	}
 	if !r.now.Before(until) {
 		// Kept when what didn't come couldn't be said, for the next run to say it.
-		if c.expire(ctx, r, logger, pkgName, version, file, until) {
+		if c.expire(ctx, r, logger, pkgName, version, file, until, w) {
 			s.Forget(pkgName, version)
 		}
 		return
@@ -293,13 +293,17 @@ func (c *Controller) retry(ctx context.Context, r *runState, logger *slog.Logger
 		logger.Warn("failed to try the environments the version waits for again", "error", err.Error())
 		return
 	}
-	got, tampered := sortTries(results, w)
+	got, tampered, kept := sortTries(results, w)
+	if len(kept) > 0 {
+		logger.Info("the pull request that stopped waiting for these environments was closed without merging, so they are still waited for",
+			"environments", strings.Join(kept, ", "))
+	}
 	if len(got) == 0 && len(tampered) == 0 {
 		logger.Info("no environment the version waits for is there yet")
 		return
 	}
 	c.addEnvironments(ctx, r, logger, pkgName, version, &added{
-		branch: branch, open: open, file: file, base: base, got: got, tampered: tampered, results: results,
+		branch: branch, open: open, file: file, base: base, got: got, tampered: tampered, results: results, w: w,
 	})
 }
 
@@ -321,8 +325,13 @@ func (c *Controller) startingPoint(ctx context.Context, branch string, open bool
 // integrity, by key. An asset of another type than a GitHub release's that fails is taken for
 // one still uploading the first time, and for what it says the second. That is counted entry
 // by entry: a glibc build failing once and a musl one once is neither failing twice.
-func sortTries(results map[string]*tried, w *state.Waiting) ([]string, map[string]note) {
-	var got []string
+//
+// An environment a pull request stopped waiting for before, which the version still waits
+// for, is one a person kept by closing that pull request without merging. Its failure is
+// what it was when they closed it, so it isn't stopped again: it is returned in kept, and the
+// version goes on waiting for it until the deadline.
+func sortTries(results map[string]*tried, w *state.Waiting) ([]string, map[string]note, []string) {
+	var got, kept []string
 	tampered := map[string]note{}
 	for _, key := range slices.Sorted(maps.Keys(results)) {
 		t := results[key]
@@ -332,6 +341,10 @@ func sortTries(results map[string]*tried, w *state.Waiting) ([]string, map[strin
 		}
 		if len(failures) > 0 {
 			if f := decisive(failures, w); f != nil {
+				if w.Stopped[key] {
+					kept = append(kept, key)
+					continue
+				}
 				tampered[key] = note{label: f.label, text: f.reason}
 				continue
 			}
@@ -344,7 +357,7 @@ func sortTries(results map[string]*tried, w *state.Waiting) ([]string, map[strin
 			got = append(got, key)
 		}
 	}
-	return got, tampered
+	return got, tampered, kept
 }
 
 // decisive is the first failure that is taken for what it says: a GitHub release's asset, or
@@ -380,6 +393,13 @@ type added struct {
 	results  map[string]*tried
 	// reg is the file as the pull request leaves it, which says what each entry it adds is.
 	reg *aquag2.Registry
+	// w is what the state knows of the version, which records the environments the pull
+	// request stops waiting for once it is open.
+	w *state.Waiting
+	// reopening says holdOpen closed the pull request open on the branch, to open it again for
+	// review. Until it is open again nothing is open on the branch, and the environments it
+	// stopped waiting for would read as kept by a person: see forgetStopped.
+	reopening bool
 }
 
 // addEnvironments commits the entries that came and the environments no longer waited for, and
@@ -405,16 +425,24 @@ func (c *Controller) addEnvironments(ctx context.Context, r *runState, logger *s
 	if !c.holdOpen(ctx, logger, a, reg) {
 		return
 	}
+	if !c.pushAdded(ctx, r, logger, pkgName, version, content, a) && a.reopening {
+		forgetStopped(a)
+	}
+}
+
+// pushAdded commits the file to the branch, and opens the pull request or adds to the one
+// already open. It says whether a pull request is open on the branch with it.
+func (c *Controller) pushAdded(ctx context.Context, r *runState, logger *slog.Logger, pkgName, version, content string, a *added) bool {
 	parent, err := c.g2.BranchSHA(ctx, g2.DefaultBranch)
 	if err != nil {
 		logger.Warn("failed to read the default branch", "error", err.Error())
-		return
+		return false
 	}
 	title := addedTitle(pkgName, version, a)
 	if err := c.g2.CommitVersions(ctx, pkgName, a.branch, parent, title,
 		[]*g2.File{{Path: a.file.path, Content: content}}); err != nil {
 		logger.Warn("failed to commit the environments that came", "error", err.Error())
-		return
+		return false
 	}
 	// Said once the file stops waiting for them, so that a commit that failed says it again
 	// on the next try rather than not at all.
@@ -422,31 +450,132 @@ func (c *Controller) addEnvironments(ctx context.Context, r *runState, logger *s
 	if a.open {
 		logger.Info("added environments to the pull request open for them", "branch", a.branch,
 			"added", strings.Join(a.got, ", "))
+		c.stoppedInOpen(ctx, logger, a)
+		return true
+	}
+	return c.openAdded(ctx, r, logger, version, title, a)
+}
+
+// stoppedInOpen records the environments this try stopped waiting for on the pull request
+// already open, and says so in its description, which was written before they were.
+//
+// The pull request was open when the run started, and a person may have closed it since: then
+// the commit went to a branch nothing is open on, and the environments weren't stopped by a
+// pull request anyone saw, so they aren't recorded, and the next run stops them again. When
+// that can't be told, the pull request is taken to be open, as the run found it: not recording
+// them would let one that is open stop them again after a person closed it.
+func (c *Controller) stoppedInOpen(ctx context.Context, logger *slog.Logger, a *added) {
+	if len(a.tampered) == 0 {
 		return
 	}
-	c.openAdded(ctx, r, logger, version, title, a)
+	pr, err := c.g2.PullRequestFrom(ctx, a.branch)
+	if err != nil {
+		logger.Warn("failed to find the pull request adding environments, so its description doesn't say what it stops waiting for",
+			"branch", a.branch, "error", err.Error())
+		recordStopped(a.w, a.tampered)
+		return
+	}
+	if pr == nil {
+		logger.Info("the pull request adding environments was closed during this run", "branch", a.branch)
+		return
+	}
+	recordStopped(a.w, a.tampered)
+	var b strings.Builder
+	writeStopped(&b, a.tampered)
+	if err := c.g2.EditPullRequestBody(ctx, pr.GetNumber(), pr.GetBody()+b.String()); err != nil {
+		logger.Warn("failed to say in the pull request what it stops waiting for", "number", pr.GetNumber(), "error", err.Error())
+	}
+}
+
+// recordStopped records the environments a pull request open now stops waiting for.
+func recordStopped(w *state.Waiting, stopped map[string]note) {
+	if w == nil || len(stopped) == 0 {
+		return
+	}
+	if w.Stopped == nil {
+		w.Stopped = map[string]bool{}
+	}
+	for key := range stopped {
+		w.Stopped[key] = true
+	}
+}
+
+// forgetStopped takes back the record of the environments the branch stops waiting for, when
+// holdOpen closed the pull request carrying them and nothing was opened again: they stopped
+// being waited for in a pull request that is gone, which no person closed, and the next run
+// stops them again. reg is made from the branch as it was before it was closed, so it is what
+// the closed pull request carried whatever became of the branch since.
+func forgetStopped(a *added) {
+	if a.w == nil {
+		return
+	}
+	for key := range stoppedOn(a) {
+		delete(a.w.Stopped, key)
+	}
+}
+
+// waitedFor is the environments the file waits for, by key.
+func waitedFor(reg *aquag2.Registry) map[string]struct{} {
+	out := map[string]struct{}{}
+	if reg.Pending == nil {
+		return out
+	}
+	for _, env := range reg.Pending.Environments {
+		out[pendingKey(env)] = struct{}{}
+	}
+	return out
+}
+
+// stoppedOn is the environments the pull request stops waiting for: the published file waits
+// for them, and the file it leaves neither waits for them nor has an entry for them. Those an
+// earlier try put on the branch are among them, and say what this try found only when it
+// found them again.
+func stoppedOn(a *added) map[string]note {
+	out := maps.Clone(a.tampered)
+	if out == nil {
+		out = map[string]note{}
+	}
+	if a.reg == nil || a.file == nil || a.file.reg.Pending == nil {
+		return out
+	}
+	waits := waitedFor(a.reg)
+	for _, env := range a.file.reg.Pending.Environments {
+		key := pendingKey(env)
+		if _, ok := waits[key]; ok || len(pickEntries(a.reg.Assets, env)) > 0 {
+			continue
+		}
+		if _, ok := out[key]; ok {
+			continue
+		}
+		out[key] = note{text: "an earlier try found it failed a check of its integrity"}
+	}
+	return out
 }
 
 // openAdded opens the pull request adding environments, and turns auto-merge on for it unless
-// something it adds has to be looked at.
-func (c *Controller) openAdded(ctx context.Context, r *runState, logger *slog.Logger, version, title string, a *added) {
+// something it adds has to be looked at. It says whether it opened it.
+func (c *Controller) openAdded(ctx context.Context, r *runState, logger *slog.Logger, version, title string, a *added) bool {
 	review := reviewOf(a)
 	pr, err := c.g2.CreatePullRequestFrom(ctx, logger, a.branch, g2.DefaultBranch, title, addedBody(version, a, review))
 	if err != nil {
 		logger.Warn("failed to open the pull request adding environments", "error", err.Error())
-		return
+		return false
 	}
 	r.inFlight[a.branch] = struct{}{}
+	// What its description says closing it keeps, which for one opened again for review is
+	// also what an earlier try stopped waiting for on the branch.
+	recordStopped(a.w, stoppedOn(a))
 	logger.Info("opened a pull request adding environments the version waited for",
 		"number", pr.GetNumber(), "added", strings.Join(a.got, ", "), "needs_review", len(review) > 0)
 	if len(review) > 0 {
 		c.g2.Label(ctx, logger, pr.GetNumber(), g2.NeedsReviewLabel)
-		return
+		return true
 	}
 	if err := c.autoMerger().EnableAutoMerge(ctx, pr.GetNodeID()); err != nil {
 		logger.Warn("failed to enable auto-merge; the pull request stays open",
 			"number", pr.GetNumber(), "error", err.Error())
 	}
+	return true
 }
 
 // holdOpen keeps an entry that has to be looked at from merging with the pull request already
@@ -477,6 +606,7 @@ func (c *Controller) holdOpen(ctx context.Context, logger *slog.Logger, a *added
 	}
 	logger.Info("closed the pull request adding environments, to open it again for review", "number", pr.GetNumber())
 	a.open = false
+	a.reopening = true
 	a.got = addedSince(a.file.reg, reg, a.tampered)
 	return true
 }
@@ -658,14 +788,7 @@ func addedBody(version string, a *added, review []string) string {
 		writeLost(&b, emulatedAdded(a), "These run the amd64 build through emulation (Rosetta 2 on macOS, the emulation "+
 			"of Windows on Arm):", "The release has no arm64 build of its own for them.")
 	}
-	if len(a.tampered) > 0 {
-		b.WriteString("\nThese environments are no longer waited for, because their asset failed a check of its " +
-			"integrity. An issue says so:\n\n")
-		for _, key := range slices.Sorted(maps.Keys(a.tampered)) {
-			t := a.tampered[key]
-			b.WriteString("- " + key + labelAfterKey(t.label) + ": " + t.text + "\n")
-		}
-	}
+	writeStopped(&b, stoppedOn(a))
 	writeLost(&b, review, "These entries have to be looked at before this merges:",
 		"Each is compared with the entry the environment had in the version it was waited for from, and "+
 			"with the other entries of the version, the way a new version is.")
@@ -673,6 +796,23 @@ func addedBody(version string, a *added, review []string) string {
 		b.WriteString("\nAuto-merge is off.\n")
 	}
 	return b.String()
+}
+
+// writeStopped says which environments the pull request stops waiting for, and what closing it
+// does about them.
+func writeStopped(b *strings.Builder, stopped map[string]note) {
+	if len(stopped) == 0 {
+		return
+	}
+	b.WriteString("\nThese environments are no longer waited for, because their asset failed a check of its " +
+		"integrity. An issue says so:\n\n")
+	for _, key := range slices.Sorted(maps.Keys(stopped)) {
+		t := stopped[key]
+		b.WriteString("- " + key + labelAfterKey(t.label) + ": " + t.text + "\n")
+	}
+	b.WriteString("\nClosing this pull request without merging it keeps waiting for them until the deadline: ar2 " +
+		"doesn't stop waiting for them again for this version, adds them if their assets pass, and says in the " +
+		"issue at the deadline if they don't.\n")
 }
 
 // addedLabel names the entries the pull request adds for the environment, when they aren't
@@ -1007,13 +1147,14 @@ func (c *Controller) reviewEntry(ctx context.Context, logger *slog.Logger, pkgNa
 // isn't tried, and the issue says so. The environments a pull request still open adds aren't
 // said: that pull request is a person's already. Neither are the ones the package's issues
 // have said already -- an asset that failed a check of its integrity, an expiry said before
-// the state that let go of the version was lost -- which aren't tried either.
-func (c *Controller) expire(ctx context.Context, r *runState, logger *slog.Logger, pkgName, version string, file *publishedFile, until time.Time) bool {
+// the state that let go of the version was lost -- which aren't tried either, unless a person
+// kept waiting for them by closing the pull request that stopped waiting for them.
+func (c *Controller) expire(ctx context.Context, r *runState, logger *slog.Logger, pkgName, version string, file *publishedFile, until time.Time, w *state.Waiting) bool {
 	envs := c.notInOpenPullRequest(ctx, r, pkgName, version, file.reg.Pending.Environments)
 	if len(envs) == 0 {
 		return true
 	}
-	envs, err := c.notSaid(ctx, pkgName, version, envs)
+	envs, err := c.notSaidOrKept(ctx, r, pkgName, version, envs, w)
 	if err != nil {
 		logger.Warn("failed to read what the issues have said; the next run tries again", "error", err.Error())
 		return false
@@ -1041,6 +1182,60 @@ func (c *Controller) expire(ctx context.Context, r *runState, logger *slog.Logge
 		}
 	}
 	return c.reportWaitedFor(ctx, logger, pkgName, version, file.reg, envs, reasons)
+}
+
+// notSaidOrKept is the environments the issues haven't said, and those a person kept waiting
+// for by closing the pull request that stopped waiting for them. The issue says those were no
+// longer waited for, which closing the pull request undid, so what came of them is said too.
+// One a pull request open now stops waiting for again isn't kept: that pull request is a
+// person's already.
+func (c *Controller) notSaidOrKept(ctx context.Context, r *runState, pkgName, version string, envs []*aquag2.PendingEnvironment, w *state.Waiting) ([]*aquag2.PendingEnvironment, error) {
+	notSaid, err := c.notSaid(ctx, pkgName, version, envs)
+	if err != nil {
+		return nil, err
+	}
+	if w == nil || len(w.Stopped) == 0 {
+		return notSaid, nil
+	}
+	keep := map[string]struct{}{}
+	for _, env := range notSaid {
+		keep[pendingKey(env)] = struct{}{}
+	}
+	stillWaited := c.waitedForOnOpenBranch(ctx, r, pkgName, version)
+	for _, env := range envs {
+		key := pendingKey(env)
+		if !w.Stopped[key] {
+			continue
+		}
+		if stillWaited != nil {
+			if _, ok := stillWaited[key]; !ok {
+				continue
+			}
+		}
+		keep[key] = struct{}{}
+	}
+	return slices.DeleteFunc(slices.Clone(envs), func(env *aquag2.PendingEnvironment) bool {
+		_, ok := keep[pendingKey(env)]
+		return !ok
+	}), nil
+}
+
+// waitedForOnOpenBranch is the environments the file on the branch of the pull request open for
+// the version waits for, or nil when none is open. One that can't be read waits for none, so
+// that what a pull request open may stop waiting for isn't said.
+func (c *Controller) waitedForOnOpenBranch(ctx context.Context, r *runState, pkgName, version string) map[string]struct{} {
+	branch, ok := c.g2.PendingHeadBranch(pkgName, version)
+	if !ok {
+		return nil
+	}
+	if _, open := r.inFlight[branch]; !open {
+		return nil
+	}
+	onBranch, err := c.readVersionFile(ctx, branch, pkgName, version)
+	if err != nil || onBranch == nil {
+		return map[string]struct{}{}
+	}
+	return waitedFor(onBranch.reg)
 }
 
 // waitsUntil is when the file waits for its environments until, and false when it waits for

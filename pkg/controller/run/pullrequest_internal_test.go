@@ -48,6 +48,9 @@ type fakeRegistry struct {
 	closed []int
 	// config is the package's definition.
 	config *aquag2.Config
+	// commitErr and createErr are what committing and opening a pull request fail with.
+	commitErr error
+	createErr error
 }
 
 func (f *fakeRegistry) AddedAt(_ context.Context, path string) (time.Time, error) {
@@ -147,6 +150,9 @@ func (f *fakeRegistry) CommitPackage(_ context.Context, _ *slog.Logger, _, branc
 }
 
 func (f *fakeRegistry) CommitVersions(ctx context.Context, pkgName, branch, parent, message string, files []*g2.File) error {
+	if f.commitErr != nil {
+		return f.commitErr
+	}
 	f.waiting = true
 	return f.CommitPackage(ctx, nil, pkgName, branch, parent, message, files)
 }
@@ -175,6 +181,9 @@ func (f *fakeRegistry) Label(_ context.Context, _ *slog.Logger, _ int, name stri
 
 // CreatePullRequestFrom is what a version waiting for a definition is opened with.
 func (f *fakeRegistry) CreatePullRequestFrom(_ context.Context, _ *slog.Logger, head, _, _, body string) (*gogithub.PullRequest, error) {
+	if f.createErr != nil {
+		return nil, f.createErr
+	}
 	f.fromBranch = head
 	f.body = body
 	f.created++
