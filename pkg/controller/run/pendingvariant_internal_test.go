@@ -111,16 +111,16 @@ func TestSortTries_split(t *testing.T) {
 	bad := &tried{tampered: "the digest doesn't match"}
 
 	w := &state.Waiting{}
-	if _, tampered := sortTries(try(bad, ok(musl)), w); len(tampered) != 0 {
+	if _, tampered, _ := sortTries(try(bad, ok(musl)), w); len(tampered) != 0 {
 		t.Fatalf("tampered after one failure: %v", tampered)
 	}
-	if _, tampered := sortTries(try(ok(glibc), bad), w); len(tampered) != 0 {
+	if _, tampered, _ := sortTries(try(ok(glibc), bad), w); len(tampered) != 0 {
 		t.Fatalf("tampered after one failure of each entry: %v", tampered)
 	}
 	if !cmp.Equal(w.Failed, map[string]bool{"linux/arm64/libc=musl": true}) {
 		t.Errorf("failed %v", w.Failed)
 	}
-	_, tampered := sortTries(try(bad, bad), w)
+	_, tampered, _ := sortTries(try(bad, bad), w)
 	if want := map[string]note{"linux/arm64": {label: "libc=musl", text: "the digest doesn't match"}}; !cmp.Equal(tampered, want, cmp.AllowUnexported(note{})) {
 		t.Errorf("tampered %v", tampered)
 	}
@@ -230,7 +230,7 @@ func TestExpire_openPullRequestSplit(t *testing.T) {
 	c := New(ghClient(t), nil, nil, reg, failingAutoMerger{}, nil, nil)
 	c.UseIssues(issues, nil, "aquaproj", "aqua-registry-g2")
 	r := &runState{logger: discardLogger(), input: &Input{State: state.New()}, now: genTime, inFlight: map[string]struct{}{branch: {}}}
-	c.expire(t.Context(), r, discardLogger(), "a/b", "v1.1.0", file, genTime)
+	c.expire(t.Context(), r, discardLogger(), "a/b", "v1.1.0", file, genTime, &state.Waiting{})
 	if len(issues.created) != 1 {
 		t.Fatalf("%d issues were opened", len(issues.created))
 	}

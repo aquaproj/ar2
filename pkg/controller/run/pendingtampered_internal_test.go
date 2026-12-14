@@ -75,9 +75,9 @@ func TestRetryVersion_tamperedHTTP(t *testing.T) {
 // The state goes on holding the failure of an environment no longer waited for, and what a run
 // does about it then depends on the pull request taking it out of the file. Open or merged, the
 // file it is tried from doesn't wait for the environment, so its asset isn't fetched again. Closed
-// without merging, the file still waits for it, and one more failure takes it out again: the
-// failures already seen are two. The issue the second run opened is still open, since only the
-// environment coming back closes it, so it is said there.
+// without merging, the file still waits for it, and its asset is fetched and fails again, but a
+// person kept it by closing the pull request: no pull request stops waiting for it again and the
+// issue isn't told again, run after run.
 func TestRetryVersion_afterTampered(t *testing.T) {
 	t.Parallel()
 	for _, pr := range []string{"open", "merged", "closed"} {
@@ -85,16 +85,47 @@ func TestRetryVersion_afterTampered(t *testing.T) {
 			t.Parallel()
 			tr := newTamperedRetry(t)
 			s := tr.stopWaiting(t)
+			if w := s.Pending["a/b"]["v1.1.0"]; !cmp.Equal(w.Stopped, map[string]bool{"linux/arm64": true}) {
+				t.Fatalf("stopped after the second run: %v", w.Stopped)
+			}
 			inFlight := tr.pullRequest(t, pr)
 			third := genTime.Add(2 * retryEvery)
 			retryAt(t, tr.c, s, third, inFlight)
 			keepsFailure(t, s, third)
-			if pr == "closed" {
-				tr.stoppedAgain(t)
+			if pr != "closed" {
+				tr.leftAlone(t)
 				return
 			}
-			tr.leftAlone(t)
+			for i := range 3 {
+				s = savedAndRead(t, s)
+				retryAt(t, tr.c, s, third.Add(time.Duration(i+1)*retryEvery), map[string]struct{}{})
+			}
+			tr.keptWaiting(t, 4)
 		})
+	}
+}
+
+// A pull request stopped waiting for the environment before ar2 recorded it, so the state says
+// nothing of it: closed, it is stopped once more, the way it was before, and the pull request
+// that does so is recorded, so that closing that one keeps it.
+func TestRetryVersion_afterTamperedUnrecorded(t *testing.T) {
+	t.Parallel()
+	tr := newTamperedRetry(t)
+	s := tr.stopWaiting(t)
+	s.Pending["a/b"]["v1.1.0"].Stopped = nil
+	inFlight := tr.pullRequest(t, "closed")
+	third := genTime.Add(2 * retryEvery)
+	retryAt(t, tr.c, s, third, inFlight)
+	tr.stoppedAgain(t)
+	tr.reg.committed = nil
+	tr.fetched.Store(0)
+	s = savedAndRead(t, s)
+	retryAt(t, tr.c, s, third.Add(retryEvery), map[string]struct{}{})
+	if n := tr.fetched.Load(); n != 1 {
+		t.Errorf("the linux/arm64 asset was fetched %d times", n)
+	}
+	if tr.reg.committed != nil || tr.reg.created != 2 || len(tr.issues.comments[1]) != 1 {
+		t.Errorf("committed %v, opened %d, comments %v", tr.reg.committed, tr.reg.created, tr.issues.comments)
 	}
 }
 
@@ -193,6 +224,19 @@ func (tr *tamperedRetry) leftAlone(t *testing.T) {
 	t.Helper()
 	if n := tr.fetched.Load(); n != 0 {
 		t.Errorf("the linux/arm64 asset was fetched %d times", n)
+	}
+	if tr.reg.committed != nil || tr.reg.created != 1 || len(tr.issues.created) != 1 || len(tr.issues.comments) != 0 {
+		t.Errorf("committed %v, opened %d, issues %d, comments %v",
+			tr.reg.committed, tr.reg.created, len(tr.issues.created), tr.issues.comments)
+	}
+}
+
+// keptWaiting checks the runs after the pull request was closed fetched the asset each time,
+// and did nothing about it failing: no commit, no other pull request, nothing said on the issue.
+func (tr *tamperedRetry) keptWaiting(t *testing.T, runs int32) {
+	t.Helper()
+	if n := tr.fetched.Load(); n != runs {
+		t.Errorf("the linux/arm64 asset was fetched %d times, want %d", n, runs)
 	}
 	if tr.reg.committed != nil || tr.reg.created != 1 || len(tr.issues.created) != 1 || len(tr.issues.comments) != 0 {
 		t.Errorf("committed %v, opened %d, issues %d, comments %v",

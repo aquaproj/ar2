@@ -75,6 +75,12 @@ type Waiting struct {
 	// try. A server can serve an upload halfway through, so a first failure is taken for
 	// the asset not being there yet, and a second one for what it says.
 	Failed map[string]bool `json:"failed,omitempty"`
+	// Stopped are the environments, as the file's pending says them, that a pull request
+	// stopped waiting for because their asset failed a check of its integrity, recorded once
+	// that pull request was open. One the version still waits for when it is tried again is
+	// one whose pull request was closed without merging: a person kept it, and it isn't
+	// stopped again. It goes with the version when the version is generated again.
+	Stopped map[string]bool `json:"stopped,omitempty"`
 }
 
 // New creates an empty state.

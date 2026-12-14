@@ -390,7 +390,7 @@ func TestExpire_openPullRequest(t *testing.T) {
 	c := New(ghClient(t), nil, nil, reg, failingAutoMerger{}, nil, nil)
 	c.UseIssues(issues, nil, "aquaproj", "aqua-registry-g2")
 	r := &runState{logger: discardLogger(), input: &Input{State: state.New()}, now: genTime, inFlight: map[string]struct{}{branch: {}}}
-	c.expire(t.Context(), r, discardLogger(), "a/b", "v1.1.0", file, genTime)
+	c.expire(t.Context(), r, discardLogger(), "a/b", "v1.1.0", file, genTime, &state.Waiting{})
 	if len(issues.created) != 1 {
 		t.Fatalf("%d issues were opened", len(issues.created))
 	}
@@ -441,7 +441,7 @@ func TestSortTries(t *testing.T) {
 		"windows/amd64": {missing: "status code 404"},
 	}
 	w := &state.Waiting{Failed: map[string]bool{"windows/amd64": true}}
-	got, tampered := sortTries(results, w)
+	got, tampered, _ := sortTries(results, w)
 	if !cmp.Equal(got, []string{"darwin/amd64", "darwin/arm64"}) {
 		t.Errorf("got %v", got)
 	}
@@ -452,7 +452,7 @@ func TestSortTries(t *testing.T) {
 		t.Errorf("failed %v", w.Failed)
 	}
 	// The second time it is what it says.
-	_, tampered = sortTries(results, w)
+	_, tampered, _ = sortTries(results, w)
 	if _, ok := tampered["linux/amd64"]; !ok {
 		t.Errorf("tampered the second time: %v", tampered)
 	}
@@ -761,7 +761,7 @@ func TestExpire_triedOnceMore(t *testing.T) {
 		"windows/amd64": {entries: []*generate.Asset{{OS: "windows", Arch: "amd64"}}},
 	}, &calls)
 	r := &runState{logger: discardLogger(), input: &Input{State: state.New()}, now: genTime, inFlight: map[string]struct{}{}}
-	if !c.expire(t.Context(), r, discardLogger(), "a/b", "v1.1.0", file, genTime) {
+	if !c.expire(t.Context(), r, discardLogger(), "a/b", "v1.1.0", file, genTime, &state.Waiting{}) {
 		t.Fatal("the expiry wasn't said")
 	}
 	if calls != 1 || len(issues.created) != 1 {

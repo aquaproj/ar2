@@ -165,6 +165,10 @@ them.
 - An asset that turns up but fails its checksum or signature, after an hour for an upload
   in progress to finish, is taken out of `pending` and goes to the `missing-environment`
   issue at once.
+- Closing the pull request that takes an environment out of `pending` without merging it
+  keeps waiting for it: ar2 doesn't take that environment out again for the version, adds it
+  if its asset passes, and says it in the issue at the deadline if it doesn't come. Closing it
+  during a run, or with the state lost, can take it out once more.
 - An environment still pending at the deadline goes to the `missing-environment` issue and
   isn't tried again. One whose pull request is still open then stays with that pull request
   instead. A version merged after its deadline has what it still had pending put in the
