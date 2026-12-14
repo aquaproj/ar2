@@ -140,6 +140,12 @@ func TestController_noRepository(t *testing.T) { //nolint:funlen
 		{VersionConstraints: `semver("< 1.0.0")`, Files: []*aquaregistry.File{{Name: "glab-old"}}},
 		{VersionConstraints: "true"},
 	}
+	// Attestations are looked up in the name's repository too.
+	attestedElsewhere := &aquag2.Config{PackageInfo: &aquaregistry.PackageInfo{
+		Name: "example.org/cli", Type: "http", URL: "https://example.org/{{.Version}}",
+		RepoOwner: "example", RepoName: "cli",
+		GitHubArtifactAttestations: &aquaregistry.GitHubArtifactAttestations{},
+	}}
 	claim := &aquag2.Config{PackageInfo: &aquaregistry.PackageInfo{Name: "example/cli"}}
 	httpNoRepo := &aquag2.Config{PackageInfo: &aquaregistry.PackageInfo{
 		Name: "example/cli", Type: "http", URL: "https://example.com/{{.Version}}",
@@ -168,6 +174,7 @@ func TestController_noRepository(t *testing.T) { //nolint:funlen
 		"http, then gitlab.com":             {cfg: httpThenGitLab},
 		"gitlab.com, older versions moved":  {cfg: gitLabMoved},
 		"gitlab.com, older versions' files": {cfg: gitLabFiles, wantDef: true},
+		"attestations elsewhere":            {pkgName: "example.org/cli", cfg: attestedElsewhere},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

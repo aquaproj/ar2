@@ -780,17 +780,19 @@ func onAnyInstance(cfg *aquag2.Config) bool {
 	})
 }
 
-// releaseReadFrom says whether generating a version that resolves to entry reads its release
-// from the repository the entry gives.
+// releaseReadFrom says whether generating a version that resolves to entry reads what it
+// reads of GitHub from the repository the entry gives.
 //
-// A github_release package's release, and the signing and checksum files inferred from it,
-// are read from the repository its name begins with, not the definition's. A package the state
-// holds no repository for is rarely named after one -- _go/sigsum.org/sigsum-go#cmd/... --
-// so taking the definition's into the state would list the versions of one repository and
-// read the releases of another: a failure every lap, or somebody else's release. A type that
-// reads no release, such as go_install, takes nothing from the name.
+// Two things are read from the repository the package's name begins with, not the
+// definition's: a github_release package's release, with the signing and checksum files
+// inferred from it, and the artifact attestations of any package whose definition declares
+// them. A package the state holds no repository for is rarely named after one --
+// _go/sigsum.org/sigsum-go#cmd/... -- so taking the definition's into the state would list
+// the versions of one repository and read the releases or the attestations of another: a
+// failure every lap, every version left for review, or somebody else's. A version that reads
+// neither, such as a go_install one, takes nothing from the name.
 func releaseReadFrom(pkgName string, entry *aquaregistry.PackageInfo) bool {
-	if entry.Type != aquaregistry.PkgInfoTypeGitHubRelease {
+	if entry.Type != aquaregistry.PkgInfoTypeGitHubRelease && !entry.GitHubArtifactAttestations.GetEnabled() {
 		return true
 	}
 	owner, rest, ok := strings.Cut(pkgName, "/")
