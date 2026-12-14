@@ -111,6 +111,35 @@ func TestController_noRepository(t *testing.T) { //nolint:funlen
 	releaseOwn := &aquag2.Config{PackageInfo: &aquaregistry.PackageInfo{
 		Name: "example/cli", Type: aquaregistry.PkgInfoTypeGitHubRelease, RepoOwner: "example", RepoName: "cli",
 	}}
+	// Newer versions published as binaries, whose release would be read from the name's
+	// repository rather than the mirror.
+	mirrorThenRelease := &aquag2.Config{PackageInfo: &aquaregistry.PackageInfo{
+		Name: "_go/sigsum.org/sigsum-go#cmd/sigsum-key", Type: aquaregistry.PkgInfoTypeGoInstall,
+		Path: "sigsum.org/sigsum-go/cmd/sigsum-key", RepoOwner: "sigsum", RepoName: "sigsum-go",
+		VersionOverrides: []*aquaregistry.VersionOverride{
+			{VersionConstraints: `semver(">= 2.0.0")`, Type: aquaregistry.PkgInfoTypeGitHubRelease},
+			{VersionConstraints: "true"},
+		},
+	}}
+	// The top level an http package, and its versions on gitlab.com: the owner and the name
+	// are GitLab's.
+	httpThenGitLab := &aquag2.Config{PackageInfo: &aquaregistry.PackageInfo{
+		Name: "gitlab.com/gitlab-org/cli", Type: "http", URL: "https://example.com/{{.Version}}",
+		RepoOwner: "gitlab-org", RepoName: "cli",
+		VersionOverrides: []*aquaregistry.VersionOverride{
+			{VersionConstraints: "true", Type: aquaregistry.PkgInfoTypeGitLabRelease},
+		},
+	}}
+	gitLabMoved := gitLabConfig()
+	gitLabMoved.VersionOverrides = []*aquaregistry.VersionOverride{
+		{VersionConstraints: `semver("< 1.0.0")`, RepoOwner: "old"},
+		{VersionConstraints: "true"},
+	}
+	gitLabFiles := gitLabConfig()
+	gitLabFiles.VersionOverrides = []*aquaregistry.VersionOverride{
+		{VersionConstraints: `semver("< 1.0.0")`, Files: []*aquaregistry.File{{Name: "glab-old"}}},
+		{VersionConstraints: "true"},
+	}
 	claim := &aquag2.Config{PackageInfo: &aquaregistry.PackageInfo{Name: "example/cli"}}
 	httpNoRepo := &aquag2.Config{PackageInfo: &aquaregistry.PackageInfo{
 		Name: "example/cli", Type: "http", URL: "https://example.com/{{.Version}}",
@@ -134,6 +163,11 @@ func TestController_noRepository(t *testing.T) { //nolint:funlen
 		// The release would be read from the name's repository, not the one given.
 		"a release elsewhere": {pkgName: "example.org/cli", cfg: releaseElsewhere},
 		"its own release":     {cfg: releaseOwn, wantDef: true, wantRepo: "example/cli"},
+		// An override can change where a version comes from, and every version has to agree.
+		"a mirror, then releases":           {cfg: mirrorThenRelease},
+		"http, then gitlab.com":             {cfg: httpThenGitLab},
+		"gitlab.com, older versions moved":  {cfg: gitLabMoved},
+		"gitlab.com, older versions' files": {cfg: gitLabFiles, wantDef: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

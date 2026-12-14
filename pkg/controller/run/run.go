@@ -718,7 +718,7 @@ func (c *Controller) noRepository(ctx context.Context, logger *slog.Logger, cand
 	if cfg == nil || cfg.PackageInfo == nil || g2.IsClaim(cfg) {
 		return nil, nil //nolint:nilnil
 	}
-	if aquaregistry.OnInstanceType(cfg.Type) {
+	if onAnyInstance(cfg) {
 		return onInstance(logger, candidate.Name, cfg), nil
 	}
 	if !takeRepository(logger, candidate, cfg) {
@@ -736,15 +736,23 @@ func (c *Controller) noRepository(ctx context.Context, logger *slog.Logger, cand
 //
 // From then on the repository is the package's as if aqua-registry had given it: the sweep
 // reads it from the next run, and so does the check of its id. Like any repository the state
-// holds, it isn't changed when the definition is, short of a rename.
+// holds, it isn't changed when the definition is, short of a rename -- which is why every
+// version the definition describes has to agree on it before it is taken.
 func takeRepository(logger *slog.Logger, candidate *Candidate, cfg *aquag2.Config) bool {
 	if cfg.RepoOwner == "" || cfg.RepoName == "" {
 		return false
 	}
-	if !releaseReadFrom(candidate.Name, cfg) {
-		logger.Warn("the definition gives a repository the release isn't read from, so nothing is generated",
-			"package", candidate.Name, "type", cfg.Type, "repository", cfg.RepoOwner+"/"+cfg.RepoName)
-		return false
+	for _, entry := range resolved(cfg) {
+		if entry.RepoOwner != cfg.RepoOwner || entry.RepoName != cfg.RepoName {
+			logger.Warn("the definition gives a repository its version_overrides change, so nothing is generated",
+				"package", candidate.Name, "repository", cfg.RepoOwner+"/"+cfg.RepoName)
+			return false
+		}
+		if !releaseReadFrom(candidate.Name, entry) {
+			logger.Warn("the definition gives a repository the release isn't read from, so nothing is generated",
+				"package", candidate.Name, "type", entry.Type, "repository", cfg.RepoOwner+"/"+cfg.RepoName)
+			return false
+		}
 	}
 	logger.Info("the state takes the package's repository from its definition",
 		"package", candidate.Name, "repository", cfg.RepoOwner+"/"+cfg.RepoName)
@@ -752,8 +760,28 @@ func takeRepository(logger *slog.Logger, candidate *Candidate, cfg *aquag2.Confi
 	return true
 }
 
-// releaseReadFrom says whether generating the package reads its release from the repository
-// the definition gives.
+// resolved is what the definition says for each version it describes: the top level, and each
+// of its version_overrides laid over it. Generation reads the one a version resolves to, and
+// an override can change the type, the host and the repository, so a question about where the
+// package comes from is asked of each of them rather than the top level alone.
+func resolved(cfg *aquag2.Config) []*aquaregistry.PackageInfo {
+	out := make([]*aquaregistry.PackageInfo, 0, len(cfg.VersionOverrides)+1)
+	out = append(out, cfg.PackageInfo)
+	for _, vo := range cfg.VersionOverrides {
+		out = append(out, cfg.OverrideVersion(vo))
+	}
+	return out
+}
+
+// onAnyInstance says whether any version the definition describes is on a forge instance.
+func onAnyInstance(cfg *aquag2.Config) bool {
+	return slices.ContainsFunc(resolved(cfg), func(entry *aquaregistry.PackageInfo) bool {
+		return aquaregistry.OnInstanceType(entry.Type)
+	})
+}
+
+// releaseReadFrom says whether generating a version that resolves to entry reads its release
+// from the repository the entry gives.
 //
 // A github_release package's release, and the signing and checksum files inferred from it,
 // are read from the repository its name begins with, not the definition's. A package the state
@@ -761,29 +789,43 @@ func takeRepository(logger *slog.Logger, candidate *Candidate, cfg *aquag2.Confi
 // so taking the definition's into the state would list the versions of one repository and
 // read the releases of another: a failure every lap, or somebody else's release. A type that
 // reads no release, such as go_install, takes nothing from the name.
-func releaseReadFrom(pkgName string, cfg *aquag2.Config) bool {
-	if cfg.Type != aquaregistry.PkgInfoTypeGitHubRelease {
+func releaseReadFrom(pkgName string, entry *aquaregistry.PackageInfo) bool {
+	if entry.Type != aquaregistry.PkgInfoTypeGitHubRelease {
 		return true
 	}
 	owner, rest, ok := strings.Cut(pkgName, "/")
 	name, _, _ := strings.Cut(rest, "/")
-	return ok && owner == cfg.RepoOwner && name == cfg.RepoName
+	return ok && owner == entry.RepoOwner && name == entry.RepoName
 }
 
 // onInstance is the definition of a package without a repository in the state that this
-// registry puts on a forge instance, and nil when it says no instance to read.
+// registry puts on a forge instance, and nil when it says no one instance to read.
 //
 // The state keeps no repository for it. What it holds is a GitHub repository: the sweep, the
 // star counts and the repository ids would all read the instance's owner and name from
 // GitHub. Its versions are read on its turn instead, from the definition, and the turn comes
 // once a lap.
+//
+// Every version has to be on the same instance and project. The walk lists the top level's,
+// so a version_override putting some versions elsewhere -- or on GitHub -- would have them
+// generated from a place the list didn't come from.
 func onInstance(logger *slog.Logger, pkgName string, cfg *aquag2.Config) *definition {
-	if !generate.OnInstance(cfg.PackageInfo) {
-		// Only gitlab_release has a host to fall back on. The owner and the name are the
-		// instance's, so taking them for a GitHub repository would read somebody else's.
-		logger.Warn("the definition puts the package on a forge instance but says no host, so nothing is generated",
-			"package", pkgName, "type", cfg.Type)
-		return nil
+	top := cfg.PackageInfo
+	for _, entry := range resolved(cfg) {
+		if !generate.OnInstance(entry) {
+			// Only gitlab_release has a host to fall back on. The owner and the name are
+			// the instance's, so taking them for a GitHub repository would read somebody
+			// else's.
+			logger.Warn("the definition doesn't put every version on a forge instance with a host, so nothing is generated",
+				"package", pkgName, "type", entry.Type)
+			return nil
+		}
+		if entry.Type != top.Type || entry.GetHost() != top.GetHost() ||
+			entry.RepoOwner != top.RepoOwner || entry.RepoName != top.RepoName {
+			logger.Warn("the definition's version_overrides put versions on another instance or project, so nothing is generated",
+				"package", pkgName)
+			return nil
+		}
 	}
 	return &definition{config: cfg, held: true}
 }
