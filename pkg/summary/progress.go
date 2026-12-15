@@ -20,7 +20,7 @@ func (w *Writer) Progress(p *state.Progress) error {
 	var body strings.Builder
 	body.WriteString("## Progress\n\n")
 	body.WriteString("| | |\n| --- | --- |\n")
-	fmt.Fprintf(&body, "| packages in the order | %d |\n", p.Packages)
+	fmt.Fprintf(&body, "| packages | %d |\n", p.Packages)
 	fmt.Fprintf(&body, "| holding every version | %d |\n", p.CaughtUp)
 	fmt.Fprintf(&body, "| no run has reached | %d |\n", p.Untouched)
 	fmt.Fprintf(&body, "| history never walked | %d |\n", p.Unwalked)

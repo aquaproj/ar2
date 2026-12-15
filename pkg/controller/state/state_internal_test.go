@@ -35,7 +35,7 @@ func TestSummary(t *testing.T) {
 	}
 	got := b.String()
 	for _, want := range []string{
-		"packages in the order            3",
+		"packages                         3",
 		"holding every version            1",
 		"no run has reached               1",
 		"history never walked             2",
@@ -57,7 +57,7 @@ func TestSummary_empty(t *testing.T) {
 	if err := Summary(&b, state.New()); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(b.String(), "packages in the order            0") {
+	if !strings.Contains(b.String(), "packages                         0") {
 		t.Errorf("got:\n%s", b.String())
 	}
 }
@@ -75,7 +75,7 @@ func TestPackages(t *testing.T) {
 		"repository                     cli/cli",
 		"stars                          40000",
 		"turns                          3",
-		"behind the order by            1",
+		"turns past the lap             1",
 		"holds every version swept      true",
 		"history walked                 2026-09-20T00:00:00Z",
 		"versions last swept            0123456789ab",
