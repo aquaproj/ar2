@@ -145,6 +145,92 @@ func TestRenamedConfig_firstAlias(t *testing.T) {
 	}
 }
 
+// A package renamed back to a name it had leaves that name out of its aliases: a package
+// that is its own alias is what the index refuses. A repository renamed and renamed back
+// the same day is how it happened.
+func TestRenamedConfig_renamedBack(t *testing.T) {
+	t.Parallel()
+	raw := `name: b/b
+aliases:
+  - name: a/a
+type: github_release
+repo_owner: b
+repo_name: b
+`
+	cfg := &aquag2.Config{PackageInfo: &aquaregistry.PackageInfo{
+		Name: "b/b", RepoOwner: "b", RepoName: "b",
+		Aliases: []*aquaregistry.Alias{{Name: "a/a"}},
+	}}
+	got, err := renamedConfig(cfg, raw, "b/b", "a/a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `name: a/a
+aliases:
+  - name: b/b
+type: github_release
+repo_owner: a
+repo_name: a
+`
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("(-want +got):\n%s", diff)
+	}
+	names := make([]string, 0, len(cfg.Aliases))
+	for _, alias := range cfg.Aliases {
+		names = append(names, alias.Name)
+	}
+	if diff := cmp.Diff([]string{"b/b"}, names); diff != "" {
+		t.Errorf("the aliases are wrong (-want +got):\n%s", diff)
+	}
+}
+
+// The alias that goes is the new name however it is written and however many times, and
+// nothing else in the list moves: not the other aliases, not the comments.
+func TestRenamedConfig_renamedBackKeepsTheRest(t *testing.T) {
+	t.Parallel()
+	raw := `name: b/b
+aliases:
+  # Its first name.
+  - name: "a/a"
+  - name: c/c
+  # Its name before that.
+  - name: a/a
+  - name: A/A
+type: github_release
+repo_owner: b
+repo_name: b
+`
+	cfg := &aquag2.Config{PackageInfo: &aquaregistry.PackageInfo{
+		Name: "b/b", RepoOwner: "b", RepoName: "b",
+		Aliases: []*aquaregistry.Alias{{Name: "a/a"}, {Name: "c/c"}, {Name: "a/a"}, {Name: "A/A"}},
+	}}
+	got, err := renamedConfig(cfg, raw, "b/b", "a/a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `name: a/a
+aliases:
+  # Its first name.
+  - name: c/c
+  # Its name before that.
+  - name: A/A
+  - name: b/b
+type: github_release
+repo_owner: a
+repo_name: a
+`
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("(-want +got):\n%s", diff)
+	}
+	names := make([]string, 0, len(cfg.Aliases))
+	for _, alias := range cfg.Aliases {
+		names = append(names, alias.Name)
+	}
+	if diff := cmp.Diff([]string{"c/c", "A/A", "b/b"}, names); diff != "" {
+		t.Errorf("the aliases are wrong (-want +got):\n%s", diff)
+	}
+}
+
 // A package name is usually a repository and sometimes a command inside one. The first
 // two parts are the repository either way.
 func TestSplitRepo(t *testing.T) {

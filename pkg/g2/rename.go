@@ -118,6 +118,13 @@ func renamedConfig(cfg *aquag2.Config, raw, from, to string) (string, error) {
 	}
 	lines = setTopLevel(lines, "repo_owner", owner)
 	lines = setTopLevel(lines, "repo_name", name)
+	// The new name can be one of the aliases already: a package renamed back to a name it
+	// had. A package that is its own alias is a registry the index refuses, so the alias
+	// goes.
+	cfg.Aliases = slices.DeleteFunc(cfg.Aliases, func(alias *aquaregistry.Alias) bool {
+		return alias != nil && alias.Name == to
+	})
+	lines = removeAlias(lines, to)
 	if !hasAlias(cfg, from) {
 		cfg.Aliases = append(cfg.Aliases, &aquaregistry.Alias{Name: from})
 		lines = addAlias(lines, from)
@@ -160,6 +167,39 @@ func addAlias(lines []string, name string) []string {
 		last = j
 	}
 	return slices.Insert(lines, last+1, indent+"- name: "+scalar(name))
+}
+
+// removeAlias removes the entries of the top-level aliases that name it, and only those lines:
+// a comment above one stays, since which entry a comment is about is a guess.
+//
+// A list written inline is left alone. Adding the old name rewrites it as a block, which drops
+// it anyway.
+func removeAlias(lines []string, name string) []string {
+	i := topLevelIndex(lines, "aliases")
+	if i < 0 {
+		return lines
+	}
+	end := i + 1
+	for end < len(lines) && inBlock(lines[end]) {
+		end++
+	}
+	return slices.Concat(lines[:i+1], slices.DeleteFunc(slices.Clone(lines[i+1:end]), func(line string) bool {
+		return aliasEntry(line) == name
+	}), lines[end:])
+}
+
+// aliasEntry is the name an entry of the aliases names, read as YAML so that a quoted name is
+// the same name, or "" when the line isn't such an entry.
+func aliasEntry(line string) string {
+	value, ok := strings.CutPrefix(strings.TrimSpace(line), "- name:")
+	if !ok {
+		return ""
+	}
+	var name string
+	if err := yaml.Unmarshal([]byte(value), &name); err != nil {
+		return ""
+	}
+	return name
 }
 
 // inBlock reports whether a line can be part of the block a top-level key opens: one that is
