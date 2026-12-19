@@ -62,6 +62,15 @@ func checksumCases() []definitionCase {
 			signingKept: 1,
 		},
 		{
+			// Settings written on one line are cut down on one line, since a block
+			// inside a mapping written on one line isn't YAML. An empty checksum is
+			// none at all, which an override inherits through like no key.
+			name:        "checksum settings written on one line, or empty",
+			fixture:     "signing-flow",
+			checksums:   4,
+			signingKept: 3,
+		},
+		{
 			// No version is a release, so nothing ever reads a checksum file for it.
 			name:    "a package none of whose versions is a release keeps no checksum settings",
 			fixture: "signing-unread",

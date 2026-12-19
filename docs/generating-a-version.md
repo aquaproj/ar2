@@ -113,7 +113,8 @@ release can't be read for. A person edits it from then on.
   read: the checksum file and who signed it are found in the release.
 - Both are read only at the top of the definition and in `version_overrides`, not in an
   environment's `overrides`. In a definition any version of which is a `github_release`,
-  `ar2 tidy` and the conversion keep them there and drop the rest of the checksum settings.
+  `ar2 tidy` and the conversion keep them there. `ar2 tidy` drops the rest of the checksum
+  settings.
 - Signatures and signed checksum files are inferred only for releases on GitHub, not on
   GitLab or the other forges.
 

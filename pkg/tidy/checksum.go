@@ -116,16 +116,17 @@ func keepSigning(mapping *ast.MappingNode, parentKeeps *bool) (bool, bool, error
 	if value == nil {
 		return false, false, nil
 	}
+	if _, ok := value.Value.(*ast.NullNode); ok {
+		// aqua reads an empty checksum as none at all, which in a version_override
+		// inherits the definition's like no key does, so the key says nothing.
+		mapping.Values = without(mapping.Values, value)
+		return false, true, nil
+	}
 	got, err := readChecksum(value)
 	if err != nil {
 		return false, false, err
 	}
-	var want *aquaregistry.Checksum
-	if parentKeeps == nil {
-		want = migrate.ChecksumSigning(got)
-	} else {
-		want = migrate.OverrideChecksumSigning(got, *parentKeeps)
-	}
+	want := signingOf(got, parentKeeps)
 	if want == nil {
 		mapping.Values = without(mapping.Values, value)
 		return false, true, nil
@@ -136,7 +137,7 @@ func keepSigning(mapping *ast.MappingNode, parentKeeps *bool) (bool, bool, error
 	}
 	if kept {
 		pruneChecksum(value, want)
-	} else if err := replaceWithCheck(value); err != nil {
+	} else if err := replaceWithCheck(value, mapping.IsFlowStyle); err != nil {
 		return false, false, err
 	}
 	// The cutting down works on the file as written, which can say things in more ways
@@ -150,6 +151,14 @@ func keepSigning(mapping *ast.MappingNode, parentKeeps *bool) (bool, bool, error
 		return false, false, fmt.Errorf("cut the checksum settings down to %+v, but they say %+v", want, left)
 	}
 	return kept, true, nil
+}
+
+// signingOf is what the checksum settings are cut down to: see keepSigning.
+func signingOf(got *aquaregistry.Checksum, parentKeeps *bool) *aquaregistry.Checksum {
+	if parentKeeps == nil {
+		return migrate.ChecksumSigning(got)
+	}
+	return migrate.OverrideChecksumSigning(got, *parentKeeps)
 }
 
 // readChecksum reads the checksum settings the way aqua does.
@@ -234,21 +243,31 @@ func keepSigningFlags(seq *ast.SequenceNode) {
 // replaceWithCheck makes the checksum settings say that the signature is checked, and
 // nothing else: see migrate.OverrideChecksumSigning.
 //
-// It is the one place a node is made rather than cut down. goccy prints a node at the
-// columns of its tokens, so the new one is moved to where the old one's first field was, or
-// under its key when it had none. A mapping's own token is its first colon rather than its
-// first key, so the columns are the keys'.
-func replaceWithCheck(value *ast.MappingValueNode) error {
-	file, err := parser.ParseBytes([]byte(cosignKey+":\n  "+enabledKey+": true\n"), 0)
+// It is the one place a node is made rather than cut down. Within a mapping written on one
+// line, or in place of settings written on one, it is written on one line too: a block there
+// isn't YAML. Otherwise goccy prints a node at the columns of its tokens, so the new one is
+// moved to where the old one's first field was, or under its key when it had none. A
+// mapping's own token is its first colon rather than its first key, so the columns are the
+// keys'.
+func replaceWithCheck(value *ast.MappingValueNode, flowParent bool) error {
+	old, flowValue := value.Value.(*ast.MappingNode)
+	flow := flowParent || (flowValue && old.IsFlowStyle)
+	text := cosignKey + ":\n  " + enabledKey + ": true\n"
+	if flow {
+		text = "{" + cosignKey + ": {" + enabledKey + ": true}}\n"
+	}
+	file, err := parser.ParseBytes([]byte(text), 0)
 	if err != nil {
 		return fmt.Errorf("parse the checksum settings that check the signature: %w", err)
 	}
 	node := file.Docs[0].Body
-	column := value.Key.GetToken().Position.Column + indent
-	if old := entries(value.Value); len(old) > 0 {
-		column = old[0].Key.GetToken().Position.Column
+	if !flow {
+		column := value.Key.GetToken().Position.Column + indent
+		if old := entries(value.Value); len(old) > 0 {
+			column = old[0].Key.GetToken().Position.Column
+		}
+		node.AddColumn(column - entries(node)[0].Key.GetToken().Position.Column)
 	}
-	node.AddColumn(column - entries(node)[0].Key.GetToken().Position.Column)
 	value.Value = node
 	return nil
 }

@@ -129,7 +129,14 @@ func Definition(content string) (string, *Removed, error) {
 	}
 	// Exactly one newline at the end, whether or not the rendering kept the one the
 	// file had.
-	return strings.TrimSuffix(file.String(), "\n") + "\n", removed, nil
+	out := strings.TrimSuffix(file.String(), "\n") + "\n"
+	// The pull request merges itself, so a definition the edit left unreadable fails
+	// here rather than on the default branch.
+	var check any
+	if err := yaml.Unmarshal([]byte(out), &check); err != nil {
+		return "", nil, fmt.Errorf("the tidied definition isn't YAML: %w", err)
+	}
+	return out, removed, nil
 }
 
 // releasedOnGitHub reports whether every type the definition names is a GitHub release.
