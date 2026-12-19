@@ -71,6 +71,10 @@ Auto-merge is never turned on. CI can say the new file describes the release it 
 it does; it can't say that replacing the old one was right. The old file stays in the
 default branch's history either way.
 
+The package's versions.json isn't changed. ar2 update-versions brings it up to date once the
+pull request merges; writing it here would conflict with the pull request that does, which
+merges itself while this one waits for a person.
+
 A package with an open pull request is refused. The commit is written against the
 default branch and the head branch is pointed at it, so an open pull request's
 commits would be discarded.

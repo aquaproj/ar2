@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -241,14 +242,16 @@ const VersionsBranch = HeadBranchPrefix + "versions"
 // VersionsListFile is the versions.json the package whose id this is should hold, made from
 // the versions directory on ref, or nil when what ref holds already says it.
 //
-// It is for a list that fell behind: a pull request adding one version leaves the list alone,
-// since two of them for one package would conflict on it, and the list is brought up to date
-// after they merge. The list ref holds is the starting point, and only the versions it lacks
-// are read and the ones gone taken out; a list that can't be read is made again from every
+// It is for a list that fell behind: a pull request adding one version, and one generating
+// versions again, leave the list alone, since it would conflict with any other pull request
+// writing the same list, and the list is brought up to date after they merge. The list ref
+// holds is the starting point: the versions it lacks are read, the ones whose file changed
+// since the list was made are read again, and the ones gone are taken out. A list that can't
+// be read, or that doesn't say which directory it was made from, is made again from every
 // version.
 //
-// It also says how many registry.json it read, one for each version the list didn't hold
-// yet, which is what making a list costs and what update-versions bounds a run by.
+// It also says how many registry.json it read, one for each version it couldn't keep from
+// the list, which is what making a list costs and what update-versions bounds a run by.
 func (c *Client) VersionsListFile(ctx context.Context, logger *slog.Logger, ref, id string) (*File, int, error) {
 	dir := PackageDir(id)
 	listPath := dir + "/" + aquag2.VersionsFileName
@@ -270,7 +273,7 @@ func (c *Client) VersionsListFile(ctx context.Context, logger *slog.Logger, ref,
 	if held != nil && held.Source == tree {
 		return nil, 0, nil // the list is of what the directory holds
 	}
-	entries, read, err := c.listedEntries(ctx, logger, ref, dir, held)
+	entries, read, err := c.listedEntries(ctx, logger, ref, dir, tree, held)
 	if err != nil {
 		return nil, read, err
 	}
@@ -287,26 +290,28 @@ func (c *Client) VersionsListFile(ctx context.Context, logger *slog.Logger, ref,
 }
 
 // listedEntries is what the list should say about each version the directory on ref holds:
-// what held says about the ones it lists, and what each other one's file says. It also says
-// how many of those files it read.
-func (c *Client) listedEntries(ctx context.Context, logger *slog.Logger, ref, dir string, held *aquag2.Versions) (map[string]*aquag2.Version, int, error) {
-	versions, err := c.versionsIn(ctx, logger, ref, dir)
+// what held says about the ones it lists whose file is the one it was made from, and what
+// each other one's file says. It also says how many of those files it read.
+//
+// tree is the sha of the directory on ref, the one the list will say it was made from, so
+// the files compared are the ones of that directory rather than of whatever ref has moved on
+// to since.
+//
+// A listed version whose file changed is a version generated again, which replaces the file
+// the registry serves: its entry would keep the digest of the file that was replaced, and,
+// the list naming the directory as it is now, nothing would ever read it again.
+func (c *Client) listedEntries(ctx context.Context, logger *slog.Logger, ref, dir, tree string, held *aquag2.Versions) (map[string]*aquag2.Version, int, error) {
+	blobs, err := c.versionBlobs(ctx, logger, tree)
+	if err != nil {
+		return nil, 0, fmt.Errorf("get the versions directory of %s on %s: %w", dir, ref, err)
+	}
+	before, err := c.listedBlobs(ctx, logger, held)
 	if err != nil {
 		return nil, 0, err
 	}
-	entries := map[string]*aquag2.Version{}
-	if held != nil {
-		for _, v := range held.Versions {
-			if v == nil {
-				continue
-			}
-			if _, ok := versions[v.Version]; ok {
-				entries[v.Version] = v
-			}
-		}
-	}
+	entries := keptEntries(held, before, blobs)
 	read := 0
-	for version := range versions {
+	for version := range blobs {
 		if _, ok := entries[version]; ok {
 			continue
 		}
@@ -318,6 +323,46 @@ func (c *Client) listedEntries(ctx context.Context, logger *slog.Logger, ref, di
 		entries[version] = versionEntry(logger, version, file)
 	}
 	return entries, read, nil
+}
+
+// keptEntries is what held says about the versions whose file is the one it was made from:
+// the same blob in before, the directory the list was made from, as in now. A version gone, or
+// generated again, or not known to be the same file, isn't kept.
+func keptEntries(held *aquag2.Versions, before, now map[string]string) map[string]*aquag2.Version {
+	entries := map[string]*aquag2.Version{}
+	if held == nil {
+		return entries
+	}
+	for _, v := range held.Versions {
+		if v == nil {
+			continue
+		}
+		if was := before[v.Version]; was != "" && was == now[v.Version] {
+			entries[v.Version] = v
+		}
+	}
+	return entries
+}
+
+// listedBlobs is the blob of each version's file in the directory the list was made from, its
+// source, and nil when that isn't known: no list, a list that doesn't say, or a source GitHub
+// has no tree for. Nil keeps nothing from the list, so every version is read.
+func (c *Client) listedBlobs(ctx context.Context, logger *slog.Logger, held *aquag2.Versions) (map[string]string, error) {
+	if held == nil || held.Source == "" {
+		return nil, nil //nolint:nilnil // not known, which isn't a failure
+	}
+	blobs, err := c.versionBlobs(ctx, logger, held.Source)
+	if errors.Is(err, errNoTree) || errors.Is(err, errNoObject) {
+		// A list written by hand, or one whose source was never in the registry's
+		// history. Reading every version costs more, and is still right.
+		logger.Info("the directory the list was made from isn't there, so every version is read",
+			"source", held.Source)
+		return nil, nil //nolint:nilnil // not known, which isn't a failure
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get the directory the list was made from, %s: %w", held.Source, err)
+	}
+	return blobs, nil
 }
 
 // readList reads a list of versions, or nil when there is none or it can't be read.

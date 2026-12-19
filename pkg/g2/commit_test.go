@@ -32,8 +32,14 @@ type fakeGit struct {
 	versionsTrees map[string]string
 	// files is the content of a file, by "ref:path".
 	files map[string]string
-	// versionLists are the versions directory listings, by ref.
+	// versionLists are the versions directory listings, by ref: a ref, or the sha of a
+	// directory.
 	versionLists map[string][]string
+	// blobs is the sha of a version's registry.json in a listing, by "ref:version". A version
+	// without one is listed without a sha.
+	blobs map[string]string
+	// treeErrors is the status a listing of the ref answers with instead.
+	treeErrors map[string]int
 	// trees are the entries of each tree created, in order, and bases the tree each was
 	// created on top of.
 	trees [][]*gogithub.TreeEntry
@@ -93,9 +99,15 @@ func (f *fakeGit) createTree(w http.ResponseWriter, r *http.Request) {
 func (f *fakeGit) getTree(w http.ResponseWriter, r *http.Request, expr string) {
 	ref, _, _ := strings.Cut(expr, ":")
 	if r.URL.Query().Get("recursive") != "" {
+		if status, ok := f.treeErrors[ref]; ok {
+			w.WriteHeader(status)
+			return
+		}
 		entries := make([]map[string]string, 0, len(f.versionLists[ref]))
 		for _, v := range f.versionLists[ref] {
-			entries = append(entries, map[string]string{"path": v + "/registry-1.json", "type": "blob"})
+			entries = append(entries, map[string]string{
+				"path": v + "/registry-1.json", "type": "blob", "sha": f.blobs[ref+":"+v],
+			})
 		}
 		writeJSON(w, map[string]any{"sha": "x", "tree": entries})
 		return

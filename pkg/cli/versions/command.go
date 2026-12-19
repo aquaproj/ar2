@@ -39,8 +39,8 @@ func New(logger *slogutil.Logger, gFlags *flag.GlobalFlags) *cobra.Command {
 		Long: `Bring the packages' versions.json up to date with their versions.
 
 versions.json lists the versions a package's directory holds. A pull request adding a
-version leaves it alone, because two of them open for one package would conflict on it, so
-the list falls behind when one merges. This makes the lists behind again from the versions
+version, or generating versions again, leaves it alone, because two pull requests open for
+one package would conflict on it, so the list falls behind when one merges. This makes the lists behind again from the versions
 each package's directory holds on the base branch.
 
 $ ar2 update-versions
@@ -63,10 +63,12 @@ Packages named by their ids are made again without asking the rest:
 
 $ ar2 update-versions 1790772767 1791650998
 
-Only the versions a list lacks are read, and the ones gone are taken out. A list that is
+Only the versions a list lacks, and the ones whose registry.json changed since the list was
+made, are read; the ones gone are taken out. A list that doesn't say which directory it was
+made from, or names one that isn't there, is made again from every version. A list that is
 already in step with its directory is left alone.
 
-A version a list lacks costs a REST call to read, so a run reads at most --max-reads of
+Each version read costs a REST call, so a run reads at most --max-reads of
 them (500 by default) and leaves the rest of the lists for the next run, which finds them
 still behind. Lists that fell far behind catch up over a few runs instead of one that times
 out and commits nothing.
