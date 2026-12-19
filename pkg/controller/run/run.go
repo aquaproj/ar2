@@ -592,9 +592,12 @@ func (c *Controller) passedOver(logger *slog.Logger, candidate *Candidate, inFli
 	}
 	if head, ok := c.g2.HeadBranch(candidate.Name); ok {
 		if _, inFlight := inFlight[head]; inFlight {
-			// A pull request for this package is still open. Opening a second one
-			// would write the same versions.json and conflict on merge, and if the
-			// first is open because its CI failed, a copy of it helps no one.
+			// A pull request for the whole package is still open: the kind add,
+			// regenerate, remove and tidy open, which change the package's definition
+			// or the files of its versions. The run's own pull requests are a version's,
+			// on branches of their own, so this isn't about sharing a branch: the
+			// package waits so that no version is generated from what that pull request
+			// is about to change.
 			logger.Debug("skipping a package with an open pull request", "package", candidate.Name)
 			return true
 		}
