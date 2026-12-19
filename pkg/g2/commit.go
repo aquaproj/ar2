@@ -100,11 +100,13 @@ func (c *Client) CommitPackage(ctx context.Context, logger *slog.Logger, pkgName
 // CommitVersions writes the package's files onto a new commit on top of parent and points
 // branch at it, the way CommitPackage does, but leaves versions.json alone.
 //
-// It is for a pull request adding versions while others for the same package are open: the
-// pull request of one version, and the one of the versions waiting for a definition. The list
-// records the sha of the versions directory it was made from, so two pull requests writing it
-// would conflict with whichever of them merged first. Left alone, the list is behind once
-// they merge, and update-versions brings it up to date.
+// It is for a pull request whose versions others may be writing too: the pull request of one
+// version, the one of the versions waiting for a definition, and the one of versions
+// generated again. The list records the sha of the versions directory it was made from, so
+// two pull requests writing it would conflict with whichever of them merged first -- and the
+// one update-versions opens merges itself within minutes of the merge that made a list
+// behind, while one generating versions again waits for a person. Left alone, the list is
+// behind once they merge, and update-versions brings it up to date.
 func (c *Client) CommitVersions(ctx context.Context, pkgName, branch, parent, message string, files []*File) error {
 	dir, ok := c.Dir(pkgName)
 	if !ok {

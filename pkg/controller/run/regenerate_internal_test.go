@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"strings"
 	"testing"
 
 	aquag2 "github.com/aquaproj/aqua/v2/pkg/g2"
@@ -212,5 +213,45 @@ func TestRegenerate_pendingWithNothingWaiting(t *testing.T) {
 	})
 	if !errors.Is(err, errNothingWaiting) {
 		t.Fatalf("got %v, want it to say nothing is waiting", err)
+	}
+}
+
+// TestCommitRegenerated_leavesTheListAlone checks that a regeneration onto the default branch
+// commits the version files and not the list of versions.
+//
+// The list is what the pull request update-versions opens writes, and that one merges itself
+// minutes after the merge that made the list behind, while this one waits for a person: a list
+// written here conflicted with it every time a version was generated again right after it was
+// added.
+func TestCommitRegenerated_leavesTheListAlone(t *testing.T) {
+	t.Parallel()
+	reg := &regenerateRegistry{}
+	c := New(ghClient(t), nil, nil, reg, failingAutoMerger{}, nil, nil)
+	versions := []*regenerated{{version: &version{Version: "v1.0.0"}, content: "{}\n"}}
+	if err := c.commitRegenerated(t.Context(), discardLogger(), &definition{config: &aquag2.Config{}},
+		"cli/cli", versions, &target{ref: g2.DefaultBranch}); err != nil {
+		t.Fatal(err)
+	}
+	if !reg.waiting {
+		t.Error("committed with the list of versions")
+	}
+	if want := g2.HeadBranchName(fakeID); reg.commitBranch != want {
+		t.Errorf("committed to %s, want %s", reg.commitBranch, want)
+	}
+	if len(reg.committed) != 1 || reg.committed[0].Path != aquag2.Path("v1.0.0") {
+		t.Errorf("committed %+v, want the registry.json of v1.0.0 alone", reg.committed)
+	}
+	if reg.created != 1 {
+		t.Errorf("opened %d pull requests, want 1", reg.created)
+	}
+}
+
+// TestRegenerateBody_saysTheListIsLeft checks that the pull request says why versions.json
+// isn't in it, so that a reader doesn't take the list for one the regeneration forgot.
+func TestRegenerateBody_saysTheListIsLeft(t *testing.T) {
+	t.Parallel()
+	body := regenerateBody([]*regenerated{{version: &version{Version: "v1.0.0"}}}, releases{})
+	if !strings.Contains(body, "versions.json isn't changed here") {
+		t.Errorf("the body doesn't say versions.json is left alone:\n%s", body)
 	}
 }

@@ -104,9 +104,9 @@ type Contents interface {
 	// File is the bytes a ref holds at a path, or "" when it holds nothing there.
 	// A regeneration compares what it would commit against them.
 	File(ctx context.Context, ref, path string) (string, error)
-	CommitPackage(ctx context.Context, logger *slog.Logger, pkgName, branch, parent, message string, files []*g2.File) error
-	// CommitVersions is the commit of a version's pull request, or of the versions waiting
-	// for a definition, which leaves the list of versions alone.
+	// CommitVersions is the commit of every pull request a run or a regeneration opens: a
+	// version's, the versions waiting for a definition, and the versions generated again. It
+	// leaves the list of versions alone.
 	CommitVersions(ctx context.Context, pkgName, branch, parent, message string, files []*g2.File) error
 }
 

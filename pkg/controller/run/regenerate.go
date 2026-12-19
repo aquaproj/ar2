@@ -324,8 +324,9 @@ func (c *Controller) commitRegenerated(ctx context.Context, logger *slog.Logger,
 		// on it and a commit built on the default branch would throw that away.
 		branch = where.ref
 	}
-	if err := c.commitRegeneratedFiles(ctx, logger, pkgName, branch, base, title, files, where); err != nil {
-		return err
+	// The list of versions is left alone, onto either branch: see CommitVersions.
+	if err := c.g2.CommitVersions(ctx, pkgName, branch, base, title, files); err != nil {
+		return fmt.Errorf("commit registry.json: %w", err)
 	}
 	if where.pending {
 		logger.Info("generated again onto the pull request that was waiting",
@@ -345,24 +346,6 @@ func (c *Controller) commitRegenerated(ctx context.Context, logger *slog.Logger,
 	}
 	logger.Info("opened a pull request", "number", pr.GetNumber(),
 		"num_of_versions", len(versions))
-	return nil
-}
-
-// commitRegeneratedFiles commits what was generated again: with the list of versions for a
-// pull request of its own, and without it onto one waiting for a definition, which leaves
-// the list alone (see CommitVersions).
-func (c *Controller) commitRegeneratedFiles(ctx context.Context, logger *slog.Logger, pkgName, branch, base, title string, files []*g2.File, where *target) error {
-	commit := func() error {
-		return c.g2.CommitPackage(ctx, logger, pkgName, branch, base, title, files)
-	}
-	if where.pending {
-		commit = func() error {
-			return c.g2.CommitVersions(ctx, pkgName, branch, base, title, files)
-		}
-	}
-	if err := commit(); err != nil {
-		return fmt.Errorf("commit registry.json: %w", err)
-	}
 	return nil
 }
 
@@ -396,6 +379,8 @@ func regenerateBody(versions []*regenerated, rel releases) string {
 		"download, the checksums match, the archives open and `files[].src` is inside them, and every " +
 		"signature the entry claims verifies. What it can't check is whether replacing the old file was " +
 		"right, so auto-merge is off and this needs reading. The old file is in the default branch's history.\n\n")
+	b.WriteString("The package's versions.json isn't changed here, since it would conflict with the pull request " +
+		"bringing the lists of versions up to date. That pull request updates it after this one merges.\n\n")
 	b.WriteString(g2.ReplacesPublished("the diff of each file: what changed should be what the definition " +
 		"was fixed for. An asset whose checksum changed is a release rewritten after it was published, " +
 		"which is what a lock file is there to catch, so decide whether to serve the new one rather than " +
