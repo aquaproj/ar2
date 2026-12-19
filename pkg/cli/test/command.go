@@ -65,7 +65,9 @@ failed: a dmg on Linux is a package this machine can't look inside.
 --template checks a package served as a template instead. Its registry.yaml is the
 argument, and each of its template.test_versions is expanded the way aqua expands it and
 installed: downloaded, opened, checked for its files and signatures, and held to the
-checksum file the definition names. With --environments it lists the environments those
+checksum file the definition names. A JSON checksum file (file_format: json) may list
+only some versions, so a version it doesn't list goes unchecked, as aqua then calculates
+the checksum from the asset. With --environments it lists the environments those
 versions expand to.
 
 $ ar2 test --template --os linux --arch amd64 pkgs/01/1795000001/registry.yaml`,

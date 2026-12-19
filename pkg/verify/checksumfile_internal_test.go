@@ -238,3 +238,51 @@ func TestCheckListedChecksum(t *testing.T) {
 		})
 	}
 }
+
+// A JSON checksum file (file_format: json) holds the asset to what it lists for the version,
+// and lets an asset it doesn't list for the version go unchecked: such a file may list only
+// the latest version, and aqua calculates the checksum of an asset it doesn't list.
+func TestCheckListedChecksum_json(t *testing.T) {
+	t.Parallel()
+	const assetURL = "https://example.com/1.0.0/foo_linux_amd64.tar.gz"
+	sha := strings.Repeat("a", 64)
+	asset := &generate.Asset{OS: "linux", Arch: "amd64", Type: "http", URL: assetURL}
+	cfg := &aquaregistry.Checksum{
+		Type:       "http",
+		URL:        "https://example.com/latest/manifest.json",
+		FileFormat: "json",
+		Algorithm:  "sha256",
+		Expr:       `Content.version != Version ? {} : fromPairs(map(Content.packages, {[.name, .sha256]}))`,
+	}
+	manifest := func(version, name, sum string) string {
+		return fmt.Sprintf(`{"version": %q, "packages": [{"name": %q, "sha256": %q}]}`, version, name, sum)
+	}
+	for name, tc := range map[string]struct {
+		content string
+		version string
+		err     error
+		ok      bool
+	}{
+		"listed":           {content: manifest("1.0.0", "foo_linux_amd64.tar.gz", sha), version: "1.0.0", ok: true},
+		"tampered":         {content: manifest("1.0.0", "foo_linux_amd64.tar.gz", strings.Repeat("b", 64)), version: "1.0.0", err: ErrTampered},
+		"another version":  {content: manifest("2.0.0", "foo_linux_amd64.tar.gz", sha), version: "1.0.0", ok: true},
+		"asset not listed": {content: manifest("1.0.0", "foo_darwin_arm64.tar.gz", sha), version: "1.0.0", ok: true},
+		"not JSON":         {content: sha + "  foo_linux_amd64.tar.gz\n", version: "1.0.0"},
+		"not hex":          {content: manifest("1.0.0", "foo_linux_amd64.tar.gz", "<html>"), version: "1.0.0"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			v := New(checksumServer(t, http.StatusOK, tc.content), nil)
+			v.digests.record(assetURL, map[string]string{"sha256": sha})
+			err := v.CheckListedChecksum(t.Context(), slog.New(slog.DiscardHandler), tc.version, asset, cfg.URL, "foo_linux_amd64.tar.gz", cfg)
+			switch {
+			case tc.ok && err != nil:
+				t.Errorf("refused: %v", err)
+			case !tc.ok && err == nil:
+				t.Error("must be refused")
+			case tc.err != nil && !errors.Is(err, tc.err):
+				t.Errorf("got %v, want %v", err, tc.err)
+			}
+		})
+	}
+}
