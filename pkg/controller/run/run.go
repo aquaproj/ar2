@@ -594,9 +594,9 @@ func (c *Controller) passedOver(logger *slog.Logger, candidate *Candidate, inFli
 		if _, inFlight := inFlight[head]; inFlight {
 			// A pull request for the package as a whole is still open on its head
 			// branch: an add, a tidy, a rename, a regeneration or a removal's. Some of
-			// them would cross versions generated now. A package being added isn't on
-			// the default branch yet, so a version's pull request would carry the
-			// definition too and conflict with it. A removal lists the versions it takes
+			// them would cross versions generated now. A package being added has no
+			// definition on the default branch yet, so its versions would be generated
+			// without the one the add brings. A removal lists the versions it takes
 			// out when it is opened, so a version merged meanwhile would outlive it. A
 			// rename changes the name the versions are generated under. The package
 			// waits for any of them rather than telling them apart.
