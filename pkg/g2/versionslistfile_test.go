@@ -34,8 +34,8 @@ func TestClient_VersionsListFile_behind(t *testing.T) {
 			"main:" + listPath: `{"source":"before","versions":[` +
 				`{"version":"v1.0.0","digest":"sha256:listed"},` +
 				`{"version":"v0.9.0","digest":"sha256:gone"}]}`,
-			"main:" + testDir + "/versions/v2.0.0/registry-1.json": `{"published_at":"2026-10-01T00:00:00Z","assets":[]}`,
 		},
+		blobContents: map[string]string{"blob-b": `{"published_at":"2026-10-01T00:00:00Z","assets":[]}`},
 	}
 	file, _, err := newTestClient(t, git).VersionsListFile(context.Background(), slog.New(slog.DiscardHandler), "main", testID)
 	if err != nil {
@@ -128,14 +128,19 @@ const (
 // A listed version whose file was generated again is read again: the list would otherwise
 // keep the digest of the file it replaced, and, naming the directory as it is now, never be
 // read again.
+//
+// It is read from the directory the list will name, not from main: main has moved on to yet
+// another file here, and an entry that isn't its blob's in the list's source could be kept
+// wrongly once the file went back to that blob.
 func TestClient_VersionsListFile_generatedAgain(t *testing.T) {
 	t.Parallel()
 	got, read := rebuild(t, &fakeGit{
 		versionLists: map[string][]string{"before": {"v1.0.0"}, "now": {"v1.0.0"}},
 		blobs:        map[string]string{"before:v1.0.0": "blob-a", "now:v1.0.0": "blob-c"},
+		blobContents: map[string]string{"blob-c": newFile},
 		files: map[string]string{
 			"main:" + testDir + "/versions.json":                   heldList,
-			"main:" + testDir + "/versions/v1.0.0/registry-1.json": newFile,
+			"main:" + testDir + "/versions/v1.0.0/registry-1.json": `{"published_at":"2026-12-01T00:00:00Z","assets":[]}`,
 		},
 	})
 	if want := "2026-10-01T00:00:00Z " + digestOf(newFile); got["v1.0.0"] != want {
@@ -164,18 +169,21 @@ func TestClient_VersionsListFile_notKnownToBeTheSame(t *testing.T) {
 		{"no such directory", &fakeGit{
 			versionLists: map[string][]string{"now": {"v1.0.0"}},
 			blobs:        map[string]string{"now:v1.0.0": "blob-a"},
+			blobContents: map[string]string{"blob-a": newFile},
 			treeErrors:   map[string]int{"before": http.StatusNotFound},
 			files:        withList(heldList),
 		}},
 		{"no such object", &fakeGit{
 			versionLists: map[string][]string{"now": {"v1.0.0"}},
 			blobs:        map[string]string{"now:v1.0.0": "blob-a"},
+			blobContents: map[string]string{"blob-a": newFile},
 			treeErrors:   map[string]int{"before": http.StatusUnprocessableEntity},
 			files:        withList(heldList),
 		}},
 		{"no source", &fakeGit{
 			versionLists: map[string][]string{"now": {"v1.0.0"}},
 			blobs:        map[string]string{"now:v1.0.0": "blob-a"},
+			blobContents: map[string]string{"blob-a": newFile},
 			files:        withList(`{"versions":[{"version":"v1.0.0","digest":"sha256:listed"}]}`),
 		}},
 		{"no sha", &fakeGit{

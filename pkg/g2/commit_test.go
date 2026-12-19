@@ -40,6 +40,8 @@ type fakeGit struct {
 	blobs map[string]string
 	// treeErrors is the status a listing of the ref answers with instead.
 	treeErrors map[string]int
+	// blobContents is the content of a blob, by its sha.
+	blobContents map[string]string
 	// trees are the entries of each tree created, in order, and bases the tree each was
 	// created on top of.
 	trees [][]*gogithub.TreeEntry
@@ -66,6 +68,8 @@ func (f *fakeGit) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]string{"sha": "commit-of-" + in.Tree})
 	case strings.HasPrefix(route, "GET git/trees/"):
 		f.getTree(w, r, strings.TrimPrefix(path, "git/trees/"))
+	case strings.HasPrefix(route, "GET git/blobs/"):
+		f.getBlob(w, strings.TrimPrefix(path, "git/blobs/"))
 	case strings.HasPrefix(route, "GET contents/"):
 		f.getContents(w, r.URL.Query().Get("ref")+":"+strings.TrimPrefix(path, "contents/"))
 	case strings.HasPrefix(route, "GET git/ref/heads/"):
@@ -118,6 +122,16 @@ func (f *fakeGit) getTree(w http.ResponseWriter, r *http.Request, expr string) {
 		return
 	}
 	writeJSON(w, map[string]any{"sha": sha, "tree": []any{}})
+}
+
+// getBlob answers with a blob's bytes, the way GitHub does when asked for them raw.
+func (f *fakeGit) getBlob(w http.ResponseWriter, sha string) {
+	content, ok := f.blobContents[sha]
+	if !ok {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	_, _ = w.Write([]byte(content))
 }
 
 func (f *fakeGit) getContents(w http.ResponseWriter, key string) {

@@ -293,9 +293,11 @@ func (c *Client) VersionsListFile(ctx context.Context, logger *slog.Logger, ref,
 // what held says about the ones it lists whose file is the one it was made from, and what
 // each other one's file says. It also says how many of those files it read.
 //
-// tree is the sha of the directory on ref, the one the list will say it was made from, so
-// the files compared are the ones of that directory rather than of whatever ref has moved on
-// to since.
+// tree is the sha of the directory on ref, the one the list will say it was made from, and
+// each file is read by the blob it is in that directory rather than from ref, which may have
+// moved on since. An entry is then always what its blob in the list's source says, which is
+// what lets the next list keep it by comparing blobs: one read from a newer ref, kept against
+// a source it isn't the file of, would stay wrong once the file went back to that blob.
 //
 // A listed version whose file changed is a version generated again, which replaces the file
 // the registry serves: its entry would keep the digest of the file that was replaced, and,
@@ -315,7 +317,7 @@ func (c *Client) listedEntries(ctx context.Context, logger *slog.Logger, ref, di
 		if _, ok := entries[version]; ok {
 			continue
 		}
-		file, err := c.File(ctx, ref, dir+"/"+aquag2.Path(version))
+		file, err := c.versionFile(ctx, ref, dir, version, blobs[version])
 		read++
 		if err != nil {
 			return nil, read, fmt.Errorf("read the registry.json of %s: %w", version, err)
@@ -323,6 +325,19 @@ func (c *Client) listedEntries(ctx context.Context, logger *slog.Logger, ref, di
 		entries[version] = versionEntry(logger, version, file)
 	}
 	return entries, read, nil
+}
+
+// versionFile is a version's registry.json: its blob when the listing gave one, and the file
+// on ref otherwise.
+func (c *Client) versionFile(ctx context.Context, ref, dir, version, blob string) (string, error) {
+	if blob == "" {
+		return c.File(ctx, ref, dir+"/"+aquag2.Path(version))
+	}
+	content, _, err := c.gh.Git.GetBlobRaw(ctx, c.owner, c.repo, blob)
+	if err != nil {
+		return "", fmt.Errorf("get the blob %s: %w", blob, err)
+	}
+	return string(content), nil
 }
 
 // keptEntries is what held says about the versions whose file is the one it was made from:
