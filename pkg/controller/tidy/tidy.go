@@ -146,7 +146,8 @@ func (c *Controller) tidyPackage(ctx context.Context, logger *slog.Logger, pkgNa
 	}
 	logger.Info("the definition says what it doesn't have to",
 		"replacements", strings.Join(removed.Spellings, ", "),
-		"checksum_blocks", removed.Checksums, "empty_overrides", removed.Overrides,
+		"checksum_blocks", removed.Checksums, "checksum_signing_kept", removed.SigningKept,
+		"unread_checksum_blocks", removed.UnreadChecksums, "empty_overrides", removed.Overrides,
 		"variant_assets", removed.VariantAssets)
 	if args.DryRun {
 		return false, nil
@@ -203,12 +204,13 @@ func what(removed *tidy.Removed) string {
 	if removed.VariantAssets > 0 {
 		return whatOfVariants(removed)
 	}
+	checksums := removed.Checksums + removed.UnreadChecksums
 	switch {
-	case removed.Checksums == 0 && removed.Overrides == 0:
+	case checksums == 0 && removed.Overrides == 0:
 		return "drop the replacements a release is read for"
 	case len(removed.Spellings) == 0 && removed.Overrides == 0:
-		return "drop the checksum file nothing reads"
-	case len(removed.Spellings) == 0 && removed.Checksums == 0:
+		return "drop the checksum settings nothing reads"
+	case len(removed.Spellings) == 0 && checksums == 0:
 		return "drop the overrides that say nothing"
 	default:
 		return "drop what the definition doesn't have to say"
@@ -218,7 +220,7 @@ func what(removed *tidy.Removed) string {
 // whatOfVariants names a tidying that took variants' assets out. The overrides that go with
 // them are what taking the asset out of one leaves behind, so they don't make it another.
 func whatOfVariants(removed *tidy.Removed) string {
-	if len(removed.Spellings) == 0 && removed.Checksums == 0 {
+	if len(removed.Spellings) == 0 && removed.Checksums == 0 && removed.UnreadChecksums == 0 {
 		return "drop the variants' assets a release is read for"
 	}
 	return "drop what the definition doesn't have to say"
@@ -243,12 +245,28 @@ func body(removed *tidy.Removed) string {
 			"it is the only thing that makes such an asset belong to a platform, and it stays.\n")
 	}
 	if removed.Checksums > 0 {
-		fmt.Fprintf(&b, "\n%s said where the checksum file is, and how its signature is "+
-			"checked. aqua-registry verifies an asset against that file; here every entry carries the "+
-			"digest of the asset itself, taken when the entry was generated and checked again by this "+
-			"branch's CI on a machine of the environment the entry is for. Nothing reads the file, or "+
-			"even knows it exists, so the definition was saying it to nobody.\n",
+		fmt.Fprintf(&b, "\n%s said where the checksum file is, who signed it, or what an override of "+
+			"one environment does with it. Generating a version finds a release's checksum file in its "+
+			"asset list and checks its signature, so of all that it reads only whether to check the "+
+			"signature and how far to trust it -- `checksum.cosign.enabled: false`, and "+
+			"`--insecure-ignore-sct` or `--insecure-ignore-tlog` in `checksum.cosign.opts` -- and only at "+
+			"the top of the definition and in its version_overrides. The rest was said to nobody.\n",
 			blocks(removed.Checksums))
+	}
+	if removed.SigningKept > 0 {
+		fmt.Fprintf(&b, "\n%s kept what is read. Those settings are a person's decision about a "+
+			"release, such as a checksum file signed with a certificate today's trusted root no longer "+
+			"vouches for, and without them the versions they are for would fail a check they pass "+
+			"today. A version_override's checksum settings replace the definition's whole, so one that "+
+			"said nothing about signing while the definition does now says only that the signature is "+
+			"checked, which is what it said before.\n",
+			blocks(removed.SigningKept))
+	}
+	if removed.UnreadChecksums > 0 {
+		fmt.Fprintf(&b, "\n%s of checksum settings belonged to a definition none of whose versions is a "+
+			"GitHub release. Only a release is read for a checksum file: a version of another type has its "+
+			"definition used as it is, and its entry carries the digest of the asset itself.\n",
+			blocks(removed.UnreadChecksums))
 	}
 	if removed.VariantAssets > 0 {
 		fmt.Fprintf(&b, "\n%s named the asset of a libc variant whose name says the libc, such as "+

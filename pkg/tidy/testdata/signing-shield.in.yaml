@@ -1,0 +1,24 @@
+type: github_release
+repo_owner: argoproj
+repo_name: argo-workflows
+checksum:
+  type: github_release
+  asset: argo-workflows-cli-checksums.txt
+  algorithm: sha256
+  cosign:
+    opts:
+      - --insecure-ignore-tlog
+version_overrides:
+  - version_constraint: semver(">= 3.5.0")
+  - version_constraint: semver(">= 3.0.0")
+    # Signed in the transparency log, unlike the later ones.
+    checksum:
+      type: github_release
+      asset: argo-workflows-cli-checksums.txt
+      algorithm: sha256
+    format: tar.gz
+  - version_constraint: semver(">= 2.0.0")
+    checksum:
+      cosign:
+        enabled: true
+  - version_constraint: "true"

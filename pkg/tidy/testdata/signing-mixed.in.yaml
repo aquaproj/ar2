@@ -1,0 +1,19 @@
+type: go_install
+repo_owner: vburenin
+repo_name: ifacemaker
+checksum:
+  type: http
+  url: https://example.com/{{.Version}}/checksums.txt
+  algorithm: sha256
+  cosign:
+    enabled: false
+version_overrides:
+  - version_constraint: semver(">= 1.3.0")
+    type: github_release
+    asset: ifacemaker_{{trimV .Version}}_{{.OS}}_{{.Arch}}.tar.gz
+    overrides:
+      - goos: windows
+        type: go_install
+        checksum:
+          enabled: false
+  - version_constraint: "true"

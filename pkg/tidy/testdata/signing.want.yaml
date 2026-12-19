@@ -1,0 +1,21 @@
+type: github_release
+repo_owner: orlangure
+repo_name: gocovsh
+version_overrides:
+  - version_constraint: semver(">= 0.5.2")
+  - version_constraint: Version in ["v0.5.0", "v0.5.1"]
+    checksum:
+      cosign:
+        opts:
+          # The certificate carries no SCT, which cosign refuses today.
+          - --insecure-ignore-sct
+  # checksums.txt of v0.1.0 to v0.3.0 is signed with a certificate from the Sigstore of
+  # 2022, which today's trusted root doesn't vouch for.
+  - version_constraint: semver(">= 0.1.0")
+    checksum:
+      cosign:
+        enabled: false # leaf certificate verification failed
+    overrides:
+      - goos: windows
+        format: zip
+  - version_constraint: "true"

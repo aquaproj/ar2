@@ -5,7 +5,9 @@ import (
 	"path/filepath"
 	"testing"
 
+	aquaregistry "github.com/aquaproj/aqua/v2/pkg/config/registry"
 	"github.com/aquaproj/ar2/pkg/tidy"
+	"github.com/goccy/go-yaml"
 	"github.com/google/go-cmp/cmp"
 )
 
@@ -19,11 +21,57 @@ type definitionCase struct {
 	fixture       string
 	spellings     []string
 	checksums     int
+	signingKept   int
+	unread        int
 	overrides     int
 	variantAssets int
 }
 
 func definitionCases() []definitionCase {
+	return append(fieldCases(), checksumCases()...)
+}
+
+// checksumCases are the definitions whose checksum settings a version reads, some of them.
+func checksumCases() []definitionCase {
+	return []definitionCase{
+		{
+			// Generating a version reads whether to check the checksum file's signature
+			// and how far to trust it, which a person decided, so that stays with the
+			// comment saying why. Where the file is and who signed it go, as does what
+			// an override of one environment says, which no version reads.
+			name:        "the checksum file's signing settings stay",
+			fixture:     "signing",
+			checksums:   4,
+			signingKept: 2,
+		},
+		{
+			// A version_override's checksum settings replace the definition's whole, so
+			// one saying only where the file is was what kept its versions checking the
+			// signature in the transparency log. It goes on saying that, and only that.
+			name:        "an override shielding its versions from the definition's settings keeps shielding them",
+			fixture:     "signing-shield",
+			checksums:   2,
+			signingKept: 2,
+		},
+		{
+			// Its later versions are released, and are generated from the release like
+			// any other: those inherit the definition's settings.
+			name:        "a package of another type with released versions keeps its signing settings",
+			fixture:     "signing-mixed",
+			checksums:   2,
+			signingKept: 1,
+		},
+		{
+			// No version is a release, so nothing ever reads a checksum file for it.
+			name:    "a package none of whose versions is a release keeps no checksum settings",
+			fixture: "signing-unread",
+			unread:  1,
+		},
+	}
+}
+
+// fieldCases are the definitions whose fields other than the checksum settings go.
+func fieldCases() []definitionCase {
 	return []definitionCase{
 		{
 			name:      "a block of nothing but known spellings goes altogether",
@@ -56,7 +104,7 @@ func definitionCases() []definitionCase {
 			// environment and then applies nothing to it.
 			name:      "an override left saying only which environment it is for goes",
 			fixture:   "empty-override",
-			checksums: 1,
+			unread:    1,
 			overrides: 1,
 		},
 		{
@@ -97,6 +145,12 @@ func TestDefinition(t *testing.T) {
 			}
 			if removed.Checksums != tt.checksums {
 				t.Errorf("%d checksum blocks went, want %d", removed.Checksums, tt.checksums)
+			}
+			if removed.SigningKept != tt.signingKept {
+				t.Errorf("%d checksum blocks were cut down, want %d", removed.SigningKept, tt.signingKept)
+			}
+			if removed.UnreadChecksums != tt.unread {
+				t.Errorf("%d checksum blocks nothing reads went, want %d", removed.UnreadChecksums, tt.unread)
 			}
 			if removed.Overrides != tt.overrides {
 				t.Errorf("%d overrides went, want %d", removed.Overrides, tt.overrides)
@@ -245,5 +299,52 @@ template:
 	}
 	if got != in || removed.Any() {
 		t.Errorf("a template's definition changed:\n%s", got)
+	}
+}
+
+// A tidied definition has nothing left to tidy, so a second run opens no pull request: in
+// particular, the checksum settings it cut down are what it would cut them down to.
+func TestDefinition_twice(t *testing.T) {
+	t.Parallel()
+	for _, tt := range definitionCases() {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			want := fixture(t, tt.fixture+".want.yaml")
+			got, removed, err := tidy.Definition(want)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if removed.Any() {
+				t.Errorf("a second run took something out: %+v", removed)
+			}
+			if got != want {
+				t.Errorf("a second run changed the definition (-want +got):\n%s", cmp.Diff(want, got))
+			}
+		})
+	}
+}
+
+// The checksum settings a version_override is left with are read as what they say: the
+// signature is checked, for the checksum file rather than for the asset. A node put in at
+// the wrong column would parse as well, as the override's own cosign.
+func TestDefinition_shieldReadsBack(t *testing.T) {
+	t.Parallel()
+	got, _, err := tidy.Definition(fixture(t, "signing-shield.in.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var def aquaregistry.PackageInfo
+	if err := yaml.Unmarshal([]byte(got), &def); err != nil {
+		t.Fatal(err)
+	}
+	vo := def.VersionOverrides[1]
+	if vo.Cosign != nil {
+		t.Errorf("the override signs its asset: %+v", vo.Cosign)
+	}
+	if vo.Checksum == nil || vo.Checksum.Cosign == nil || vo.Checksum.Cosign.Enabled == nil || !*vo.Checksum.Cosign.Enabled {
+		t.Errorf("the override's checksum settings don't say the signature is checked: %+v", vo.Checksum)
+	}
+	if vo.Format != "tar.gz" {
+		t.Errorf("the override's format is %q", vo.Format)
 	}
 }

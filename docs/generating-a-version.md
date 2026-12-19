@@ -80,11 +80,14 @@ release can't be read for. A person edits it from then on.
   settings or are made from its asset name templates.
 - If the definition doesn't say who signs the releases, the signer of the release ar2
   looked at is written into it. Every later version is verified against that signer.
-- Dropped: the checksum settings, `replacements` that are spellings ar2 already reads,
+- Dropped: the checksum settings other than the ones that turn off or loosen the check of a
+  signed checksum file (see below), `replacements` that are spellings ar2 already reads,
   `overrides` that only select an environment, and a `format` the asset name already says.
   `ar2 tidy` also takes out the asset of a libc variant whose name says the libc.
-- Only `github_release` is trimmed. A definition of another type is kept as it is, without
-  its checksum settings.
+- Only `github_release` is trimmed. A definition of another type is kept as it is, except
+  that the checksum settings of the definition and of its `version_overrides` are dropped:
+  all of them, or, when a `version_override` makes some versions `github_release`, all but
+  the ones that turn off or loosen the check.
 
 ## Checksums and signatures
 
@@ -100,6 +103,17 @@ release can't be read for. A person edits it from then on.
   release has none, the entry goes without them and the version waits for a person.
 - A checksum file signed with cosign is verified, and every entry's digest is held to it. A
   checksum file nobody signed vouches for nothing and isn't read.
+- `checksum.cosign.enabled: false` in the definition or a `version_override` turns that
+  check off for those versions: the checksum file isn't read, and each entry is held to the
+  digest GitHub reports where it reports one, or carries the digest taken when it was
+  generated. It is for a release whose signature can't be verified any more, such as one
+  made with a certificate today's trusted root no longer vouches for.
+- `--insecure-ignore-sct` and `--insecure-ignore-tlog` in `checksum.cosign.opts` are passed
+  to cosign when it verifies the checksum file. Nothing else in the checksum settings is
+  read: the checksum file and who signed it are found in the release.
+- Both are read only at the top of the definition and in `version_overrides`, not in an
+  environment's `overrides`. In a definition any version of which is a `github_release`,
+  `ar2 tidy` and the conversion keep them there and drop the rest of the checksum settings.
 - Signatures and signed checksum files are inferred only for releases on GitHub, not on
   GitLab or the other forges.
 

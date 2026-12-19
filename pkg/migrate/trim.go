@@ -18,20 +18,22 @@ import (
 // What stays is what the asset list can't answer, and what it answers wrongly often
 // enough to be worth correcting by hand. The executables inside the archive, the
 // builds that differ by libc, and how an asset is signed are not in the asset list at
-// all. Where the checksum file is doesn't stay either, for the other reason: a
-// generated entry carries the digest of the asset, so nothing reads that file. The format and the replacements are read off the asset names, which works
-// until a name carries no extension or spells an architecture in a way aqua doesn't
-// know.
+// all. Of the checksum settings only the signing ones stay (see ChecksumSigning): the
+// generator finds the checksum file in the asset list, so nobody reads where the
+// definition says it is. The format and the replacements are read off the asset names,
+// which works until a name carries no extension or spells an architecture in a way aqua
+// doesn't know.
 //
 // Every other type is left alone. A release says nothing about an http URL or a Go
 // module path, so for those the definition is all there is.
 func trimInferred(pkgInfo *aquaregistry.PackageInfo) *aquaregistry.PackageInfo {
 	if pkgInfo.Type != aquaregistry.PkgInfoTypeGitHubRelease {
 		// A release says nothing about an http URL or a Go module path, so the
-		// definition is all there is -- except for the checksum file, which nothing
-		// reads whatever the package is.
+		// definition is all there is -- except for the checksum settings: see
+		// withoutChecksum.
 		return withoutChecksum(pkgInfo)
 	}
+	checksum := ChecksumSigning(pkgInfo.Checksum)
 	trimmed := &aquaregistry.PackageInfo{
 		Name:      pkgInfo.Name,
 		Type:      pkgInfo.Type,
@@ -65,15 +67,20 @@ func trimInferred(pkgInfo *aquaregistry.PackageInfo) *aquaregistry.PackageInfo {
 		// Which environments the package is for. A release can publish an asset for one
 		// that doesn't hold the package, which its asset names don't say.
 		SupportedEnvs: pkgInfo.SupportedEnvs,
+
+		Checksum: checksum,
 	}
 	trimmed.VersionOverrides = make([]*aquaregistry.VersionOverride, 0, len(pkgInfo.VersionOverrides))
 	for _, vo := range pkgInfo.VersionOverrides {
-		trimmed.VersionOverrides = append(trimmed.VersionOverrides, trimOverride(vo, pkgInfo.Asset))
+		trimmed.VersionOverrides = append(trimmed.VersionOverrides, trimOverride(vo, pkgInfo.Asset, checksum != nil))
 	}
 	return trimmed
 }
 
-func trimOverride(vo *aquaregistry.VersionOverride, parentAsset string) *aquaregistry.VersionOverride {
+// trimOverride is trimInferred for one version_override. parentChecksum says whether the
+// definition keeps checksum signing settings, which the override's own checksum settings
+// may be what shields its versions from: see OverrideChecksumSigning.
+func trimOverride(vo *aquaregistry.VersionOverride, parentAsset string, parentChecksum bool) *aquaregistry.VersionOverride {
 	asset := vo.Asset
 	if asset == "" {
 		asset = parentAsset
@@ -103,26 +110,48 @@ func trimOverride(vo *aquaregistry.VersionOverride, parentAsset string) *aquareg
 		Vars:          vo.Vars,
 		Build:         vo.Build,
 		SupportedEnvs: vo.SupportedEnvs,
+
+		Checksum: OverrideChecksumSigning(vo.Checksum, parentChecksum),
 	}
 }
 
-// withoutChecksum returns the definition with nothing said about the checksum file.
+// withoutChecksum returns the definition of a package that isn't a GitHub release with
+// nothing said about the checksum file, except the signing settings when one of its
+// version_overrides is a GitHub release.
 //
-// aqua-registry verifies an asset against that file, signature and all. Here every entry
-// carries the digest of the asset itself, taken when the entry was generated and checked
-// again by the registry's CI on a machine of the environment the entry is for, so
-// nothing ever fetches the file -- a generated entry has nowhere to say that it exists.
-// A definition saying where it is says it to nobody.
+// Only a GitHub release is read for a checksum file: the generator finds it in the release's
+// asset list. A version of another type has its definition used as it is, so for it the
+// checksum settings are read by nobody. A version_override can make some versions a GitHub
+// release, though -- vburenin/ifacemaker is a go_install package whose later versions are
+// released -- and for those versions the signing settings are read as for any release, the
+// definition's own included, which reach every override that says no checksum of its own.
 func withoutChecksum(pkgInfo *aquaregistry.PackageInfo) *aquaregistry.PackageInfo {
 	out := pkgInfo.Copy()
+	released := releasedSomewhere(pkgInfo.VersionOverrides)
 	out.Checksum = nil
+	if released {
+		out.Checksum = ChecksumSigning(pkgInfo.Checksum)
+	}
 	out.VersionOverrides = make([]*aquaregistry.VersionOverride, 0, len(pkgInfo.VersionOverrides))
 	for _, vo := range pkgInfo.VersionOverrides {
 		copied := *vo
 		copied.Checksum = nil
+		if released {
+			copied.Checksum = OverrideChecksumSigning(vo.Checksum, out.Checksum != nil)
+		}
 		out.VersionOverrides = append(out.VersionOverrides, &copied)
 	}
 	return out
+}
+
+// releasedSomewhere reports whether any of the version_overrides is a GitHub release.
+func releasedSomewhere(vos []*aquaregistry.VersionOverride) bool {
+	for _, vo := range vos {
+		if vo.Type == aquaregistry.PkgInfoTypeGitHubRelease {
+			return true
+		}
+	}
+	return false
 }
 
 // correctedFormat keeps a format only when it disagrees with what the asset name

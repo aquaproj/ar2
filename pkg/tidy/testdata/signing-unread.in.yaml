@@ -1,0 +1,10 @@
+type: http
+repo_owner: apache
+repo_name: spark
+url: https://archive.apache.org/dist/spark/spark-{{trimV .Version}}/spark-{{trimV .Version}}-bin-hadoop3.tgz
+checksum:
+  type: http
+  url: https://archive.apache.org/dist/spark/spark-{{trimV .Version}}/spark-{{trimV .Version}}-bin-hadoop3.tgz.sha512
+  algorithm: sha512
+  cosign:
+    enabled: false
