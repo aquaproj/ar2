@@ -118,11 +118,13 @@ func isSafe(c byte) bool {
 const HeadBranchPrefix = "ar2_"
 
 // HeadBranchName returns the branch a pull request about the package as a whole is opened
-// from: tidying its definition, regenerating what it holds, adding it, taking versions out.
+// from: tidying its definition, regenerating what it holds, adding it, renaming it, taking
+// versions out.
 //
-// It carries no version, and it is one branch per package, because these pull requests write
-// the package's versions.json or its definition, which two at once would conflict on. A run
-// adding versions opens one per version instead: see VersionHeadBranchName.
+// It carries no version, and it is one branch per package, because these pull requests change
+// the package as a whole -- its definition, or the files of the versions it holds -- and are
+// meant to be read and merged one at a time. A run adding versions opens one per version
+// instead: see VersionHeadBranchName.
 func HeadBranchName(id string) string {
 	return HeadBranchPrefix + id
 }
