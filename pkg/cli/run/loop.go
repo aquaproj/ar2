@@ -97,23 +97,33 @@ func controller(ctx context.Context, logger *slogutil.Logger, gh *gogithub.Clien
 	if err != nil {
 		return nil, err
 	}
+	// Auto-merge is turned on with the app that opened the pull request, where everything
+	// read here is the repository's own token. The merge is a push onto the default
+	// branch, and GitHub raises no workflow run for a push GITHUB_TOKEN made: what waits
+	// on that push would never hear about it. Without the app, the repository's own token
+	// does it, as it does the reading.
+	prClient := token.HTTPClient(ctx, token.PREnv)
+	autoMerger := github.NewClient(httpClient)
+	if prClient != nil {
+		autoMerger = github.NewClient(prClient)
+	}
 	// A run that writes nothing doesn't move a package either: the branch would be
 	// carried over while the files that go with it were only printed.
+	//
+	// A rename a run found merges itself like everything else a run opens: the repository
+	// answering to another name is what GitHub says, and nobody else is watching for it.
+	// 'ar2 rename', which a person dispatches, leaves both pull requests to them.
 	var renamer ctrl.Renamer
 	if !args.SkipPR {
-		renamer = renamectrl.New(reg, indexctrl.New(reg, nil, args.BaseBranch, nil))
+		renamer = renamectrl.New(reg, indexctrl.New(reg, autoMerger, args.BaseBranch, nil), autoMerger)
 	}
 	// What isn't GitHub's API -- a forge, a signature, a certificate a definition names --
 	// is read without the token: it is GitHub's, and a host anywhere else has no business
 	// being handed it. storage.googleapis.com refuses a request carrying one it can't read.
 	c := ctrl.New(gh, httpclient.New(logger.Logger), generate.New(gh.Repositories, httpclient.New(logger.Logger)), reg,
 		github.NewClient(httpClient), v, renamer)
-	// Auto-merge is turned on with the app that opened the pull request, where everything
-	// read here is the repository's own token. The merge is a push onto the default
-	// branch, and GitHub raises no workflow run for a push GITHUB_TOKEN made: what waits
-	// on that push would never hear about it.
-	if prClient := token.HTTPClient(ctx, token.PREnv); prClient != nil {
-		c.UseAutoMerger(github.NewClient(prClient))
+	if prClient != nil {
+		c.UseAutoMerger(autoMerger)
 	}
 	// An environment the registry can't offer is said as an issue on the registry itself,
 	// which is where what reads them looks. The repository's own token opens it: an issue

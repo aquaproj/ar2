@@ -106,5 +106,5 @@ func action(ctx context.Context, logger *slogutil.Logger, args *Args, from, to s
 	// No reader of every definition either: a rename brings one package, and
 	// reconciling the whole catalogue isn't what was asked for.
 	index := indexctrl.New(registry, nil, args.BaseBranch, nil)
-	return ctrl.New(registry, index).Rename(ctx, logger.Logger, from, to) //nolint:wrapcheck
+	return ctrl.New(registry, index, nil).Rename(ctx, logger.Logger, from, to) //nolint:wrapcheck
 }

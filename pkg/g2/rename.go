@@ -11,6 +11,7 @@ import (
 
 	aquaregistry "github.com/aquaproj/aqua/v2/pkg/config/registry"
 	aquag2 "github.com/aquaproj/aqua/v2/pkg/g2"
+	gogithub "github.com/google/go-github/v93/github"
 	"go.yaml.in/yaml/v4"
 )
 
@@ -26,53 +27,99 @@ import (
 //
 // The old name becomes an alias, which is how a configuration still asking for it resolves.
 //
-// It returns the definition as the pull request writes it, and nil when there was nothing to
-// do: a definition that already names the new package is what a second run of the same
-// rename sees.
-func (c *Client) RenamePackage(ctx context.Context, logger *slog.Logger, from, to string) (*aquag2.Config, error) {
+// It returns the definition as the pull request writes it, and the pull request, and nils
+// when there was nothing to do: a definition that already names the new package is what a
+// second run of the same rename sees.
+//
+// The pull request may be one an earlier rename opened and didn't see through: it opened the
+// pull request and then failed at the catalogue. The branch is the package's own, the one
+// every pull request about the package as a whole is opened from, so a pull request open on
+// it is this rename's only when its title says so. Then the definition is committed onto it
+// again and it is returned, so the rename goes on to the catalogue; otherwise opening another
+// would fail on GitHub's "already exists" every time the rename was tried, after the branch
+// had been overwritten. Any other pull request open there is somebody else's work -- a
+// regeneration waiting for a person, a tidy -- and the rename leaves the branch alone.
+func (c *Client) RenamePackage(ctx context.Context, logger *slog.Logger, from, to string) (*aquag2.Config, *gogithub.PullRequest, error) {
 	if _, ok := c.Dir(from); !ok {
-		return nil, fmt.Errorf("%w: %s", errNoBranchToRename, from)
+		return nil, nil, fmt.Errorf("%w: %s", errNoBranchToRename, from)
 	}
 	head, _ := c.HeadBranch(from)
 	parent, err := c.BranchSHA(ctx, DefaultBranch)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	cfg, content, err := c.renamedDefinition(ctx, from, to)
+	if err != nil || cfg == nil {
+		return nil, nil, err
 	}
 
-	cfg, err := c.Config(ctx, from)
+	title := renameTitle(from, to)
+	open, err := c.ownPullRequest(ctx, head, title)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	if cfg == nil {
-		return nil, fmt.Errorf("%w: %s", errNoConfigToRename, from)
-	}
-	if cfg.Name == to {
-		return nil, nil //nolint:nilnil // nothing to do, which is not a definition
-	}
-	dir, _ := c.Dir(from)
-	raw, err := c.File(ctx, DefaultBranch, dir+"/"+ConfigFileName)
-	if err != nil {
-		return nil, err
-	}
-	content, err := renamedConfig(cfg, raw, from, to)
-	if err != nil {
-		return nil, err
-	}
-
-	title := fmt.Sprintf("fix(%s): rename the package to %s", from, to)
 	if err := c.CommitPackage(ctx, logger, from, head, parent, title, []*File{{
 		Path:    ConfigFileName,
 		Content: content,
 	}}); err != nil {
-		return nil, fmt.Errorf("commit the renamed definition: %w", err)
+		return nil, nil, fmt.Errorf("commit the renamed definition: %w", err)
+	}
+	if open != nil {
+		logger.Info("the pull request that renames the package is already open; brought it up to date",
+			"from", from, "to", to, "number", open.GetNumber())
+		return cfg, open, nil
 	}
 	pr, err := c.CreatePullRequestFrom(ctx, logger, head, DefaultBranch, title, renameBody(from, to))
 	if err != nil {
-		return nil, fmt.Errorf("open the pull request that renames the package: %w", err)
+		return nil, nil, fmt.Errorf("open the pull request that renames the package: %w", err)
 	}
 	logger.Info("opened the pull request that renames the package",
 		"from", from, "to", to, "number", pr.GetNumber())
-	return cfg, nil
+	return cfg, pr, nil
+}
+
+// renamedDefinition is the package's definition as it is now and the content of the one
+// under the new name, or nils when the definition already names the new package.
+func (c *Client) renamedDefinition(ctx context.Context, from, to string) (*aquag2.Config, string, error) {
+	cfg, err := c.Config(ctx, from)
+	if err != nil {
+		return nil, "", err
+	}
+	if cfg == nil {
+		return nil, "", fmt.Errorf("%w: %s", errNoConfigToRename, from)
+	}
+	if cfg.Name == to {
+		return nil, "", nil // nothing to do, which is not a definition
+	}
+	dir, _ := c.Dir(from)
+	raw, err := c.File(ctx, DefaultBranch, dir+"/"+ConfigFileName)
+	if err != nil {
+		return nil, "", err
+	}
+	content, err := renamedConfig(cfg, raw, from, to)
+	if err != nil {
+		return nil, "", err
+	}
+	return cfg, content, nil
+}
+
+// ownPullRequest is the rename's pull request open on the package's branch, nil when none is
+// open, and an error when one open there is another's.
+func (c *Client) ownPullRequest(ctx context.Context, head, title string) (*gogithub.PullRequest, error) {
+	open, err := c.pullRequestFrom(ctx, head)
+	if err != nil {
+		return nil, fmt.Errorf("look for a pull request open on the package's branch: %w", err)
+	}
+	if open != nil && open.GetTitle() != title {
+		return nil, fmt.Errorf("%w: #%d", errOtherPullRequestOnBranch, open.GetNumber())
+	}
+	return open, nil
+}
+
+// renameTitle is the title of the pull request that renames the package, which is also how a
+// pull request open on the package's branch is told to be one.
+func renameTitle(from, to string) string {
+	return fmt.Sprintf("fix(%s): rename the package to %s", from, to)
 }
 
 // renameBody says what the pull request does and what waits on it.
@@ -269,6 +316,10 @@ var (
 	// errNoConfigToRename is what a package with no definition gets. Its versions were
 	// never generated, so the new name has nothing to inherit either.
 	errNoConfigToRename = errors.New("the package has no definition")
+	// errOtherPullRequestOnBranch is what a rename gets when a pull request other than its own
+	// is open on the package's branch. Committing the rename there would replace that pull
+	// request's work with the rename under a title saying something else.
+	errOtherPullRequestOnBranch = errors.New("another pull request is open on the package's branch")
 	// errNotARepoName says a package name doesn't name a repository, which is what the
 	// renamed definition has to record.
 	errNotARepoName = errors.New("the package name doesn't name a repository")
