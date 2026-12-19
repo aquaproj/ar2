@@ -16,11 +16,13 @@ import (
 	"log/slog"
 
 	aquag2 "github.com/aquaproj/aqua/v2/pkg/g2"
+	gogithub "github.com/google/go-github/v93/github"
+	"github.com/suzuki-shunsuke/slog-error/slogerr"
 )
 
 // Registry is what a rename reads and writes.
 type Registry interface {
-	RenamePackage(ctx context.Context, logger *slog.Logger, from, to string) (*aquag2.Config, error)
+	RenamePackage(ctx context.Context, logger *slog.Logger, from, to string) (*aquag2.Config, *gogithub.PullRequest, error)
 	Config(ctx context.Context, pkgName string) (*aquag2.Config, error)
 }
 
@@ -29,15 +31,23 @@ type Catalogue interface {
 	Rename(ctx context.Context, logger *slog.Logger, from, to string, cfg *aquag2.Config) error
 }
 
-// Controller renames a package.
-type Controller struct {
-	g2    Registry
-	index Catalogue
+// AutoMerger turns a pull request over to its checks.
+type AutoMerger interface {
+	EnableAutoMerge(ctx context.Context, pullRequestID string) error
 }
 
-// New creates a Controller.
-func New(registry Registry, index Catalogue) *Controller {
-	return &Controller{g2: registry, index: index}
+// Controller renames a package.
+type Controller struct {
+	g2        Registry
+	index     Catalogue
+	automerge AutoMerger
+}
+
+// New creates a Controller. automerge may be nil, and then the definition's pull request
+// waits for someone: a rename a person dispatched is theirs to merge, and one a run found
+// is the run's to see through.
+func New(registry Registry, index Catalogue, automerge AutoMerger) *Controller {
+	return &Controller{g2: registry, index: index, automerge: automerge}
 }
 
 // Rename moves the package from one name to the other.
@@ -57,9 +67,12 @@ func (c *Controller) Rename(ctx context.Context, logger *slog.Logger, from, to s
 	}
 	logger = logger.With("package", from, "renamed_to", to)
 
-	cfg, err := c.g2.RenamePackage(ctx, logger, from, to)
+	cfg, pr, err := c.g2.RenamePackage(ctx, logger, from, to)
 	if err != nil {
 		return fmt.Errorf("rename the package's definition: %w", err)
+	}
+	if pr != nil {
+		c.enableAutoMerge(ctx, logger, pr)
 	}
 	if cfg == nil {
 		// The definition already names the new package, from a rename that stopped
@@ -75,4 +88,22 @@ func (c *Controller) Rename(ctx context.Context, logger *slog.Logger, from, to s
 		return fmt.Errorf("bring the catalogue to the new name: %w", err)
 	}
 	return nil
+}
+
+// enableAutoMerge turns auto-merge on for the definition's pull request, and warns rather
+// than fails when it can't: the pull request is open and correct, and just waits for
+// someone. The catalogue is still brought to the new name, which it can be ahead of the
+// definition.
+//
+// It is done for a pull request an earlier rename opened too, since the commit just made
+// onto it may have turned auto-merge off, or the earlier rename may have failed to turn it
+// on.
+func (c *Controller) enableAutoMerge(ctx context.Context, logger *slog.Logger, pr *gogithub.PullRequest) {
+	if c.automerge == nil {
+		return
+	}
+	if err := c.automerge.EnableAutoMerge(ctx, pr.GetNodeID()); err != nil {
+		slogerr.WithError(logger, err).Warn("failed to turn on auto-merge for the pull request that renames the package",
+			"number", pr.GetNumber())
+	}
 }
