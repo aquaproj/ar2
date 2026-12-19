@@ -299,8 +299,8 @@ func (v *version) wait(waiting []*waitingEnv, now time.Time) {
 // newRelease says whether the version is a new release, whose missing environments are waited
 // for. A release whose time of publishing is known is new for pendingFor after it. One that
 // is a tag says nothing about when, so it is new when it comes after every version the
-// registry holds; filling in the history isn't, and an asset renamed in an old release never
-// turns up however long it is waited for.
+// registry holds of its line; filling in the history isn't, and an asset renamed in an old
+// release never turns up however long it is waited for.
 func newRelease(v *version, versions []string, existing map[string]struct{}, now time.Time) bool {
 	if v.Registry.PublishedAt != "" {
 		published, err := time.Parse(time.RFC3339, v.Registry.PublishedAt)
@@ -312,24 +312,19 @@ func newRelease(v *version, versions []string, existing map[string]struct{}, now
 	return newerThanHeld(v.Version, versions, existing)
 }
 
-// newerThanHeld says whether the tag comes after every version the registry holds, ordered
-// the way the version a generated one is compared with is chosen: see before.
+// newerThanHeld says whether the tag comes after every version the registry holds of its line,
+// ordered the way the version a generated one is compared with is chosen: see before.
+//
+// A line is a major version. A project that maintains several releases them side by side, and a
+// patch of an older line is as new as one of the newest: nodejs/node's v26.15.1 came while
+// prereleases of v27.0.0 were held, and its musl builds, which unofficial-builds.nodejs.org uploads
+// late, were never waited for. Neither were those of an LTS patch, v24.x, below v26. A tag whose
+// major the registry holds nothing of is compared with every version of its prefix, so that
+// filling in an old line isn't new. Lines kept by minor version -- golang/go's go1.26 and
+// go1.27 -- aren't told apart.
 func newerThanHeld(tag string, versions []string, existing map[string]struct{}) bool {
-	if prefix, number := splitVersion(tag); number != nil {
-		compared := false
-		for held := range existing {
-			p, n := splitVersion(held)
-			if n == nil || p != prefix {
-				continue
-			}
-			compared = true
-			if !n.LessThan(number) {
-				return false
-			}
-		}
-		if compared {
-			return true
-		}
+	if newer, compared := newerByNumber(tag, existing); compared {
+		return newer
 	}
 	i := slices.Index(versions, tag)
 	if i < 0 {
@@ -341,6 +336,37 @@ func newerThanHeld(tag string, versions []string, existing map[string]struct{}) 
 		}
 	}
 	return true
+}
+
+// newerByNumber says whether the tag is a newer version than every version the registry holds of
+// its major, or of its prefix when it holds none of that major: see newerThanHeld. It says false
+// for compared when the tag doesn't read as a version or the registry holds no version of its
+// prefix, and the order of the releases decides instead.
+func newerByNumber(tag string, existing map[string]struct{}) (newer, compared bool) {
+	prefix, number := splitVersion(tag)
+	if number == nil {
+		return false, false
+	}
+	major := number.Segments64()[0]
+	comparedPrefix, comparedMajor := false, false
+	newerThanPrefix, newerThanMajor := true, true
+	for held := range existing {
+		p, n := splitVersion(held)
+		if n == nil || p != prefix {
+			continue
+		}
+		older := n.LessThan(number)
+		comparedPrefix = true
+		newerThanPrefix = newerThanPrefix && older
+		if n.Segments64()[0] == major {
+			comparedMajor = true
+			newerThanMajor = newerThanMajor && older
+		}
+	}
+	if comparedMajor {
+		return newerThanMajor, true
+	}
+	return newerThanPrefix, comparedPrefix
 }
 
 // heldComparison reads the version the registry holds that a generated one is compared with,

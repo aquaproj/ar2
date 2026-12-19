@@ -153,7 +153,10 @@ Right after a release, some assets may not be uploaded yet. A version isn't held
 them.
 
 - This applies to a new release only: one published in the last 3 days, or for a package
-  whose versions are tags, one newer than every version the registry holds. It applies only
+  whose versions are tags, one newer than every version the registry holds of its major
+  version (of every version, when it holds none of that major). A patch of an older line, such
+  as an LTS release of Node.js, is new too. Lines kept by minor version aren't told apart:
+  Go's go1.26.x isn't new while go1.27.x is held. It applies only
   to an environment the version before had, whose asset isn't in the release or is refused.
   A tie, a wrong arch or a missing file is handled as above.
 - The environments ar2 could get are published. The rest are recorded in the file's

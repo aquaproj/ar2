@@ -202,6 +202,55 @@ func TestNewRelease(t *testing.T) {
 	}
 }
 
+// A tag is new when it comes after everything the registry holds of its major: nodejs/node
+// releases a patch of v26 and of the LTS v24 after the next major's prereleases are held.
+func TestNewReleaseLines(t *testing.T) {
+	t.Parallel()
+	held := map[string]struct{}{"v24.12.0": {}, "v26.15.0": {}, "v27.0.0-alpha.0.4.0": {}}
+	tests := []struct {
+		name      string
+		v         *version
+		wantFresh bool
+	}{
+		{
+			name:      "a patch of a line below a prerelease of the next",
+			v:         &version{Version: "v26.15.1", Registry: &aquag2.Registry{}},
+			wantFresh: true,
+		},
+		{
+			name:      "a patch of an LTS line",
+			v:         &version{Version: "v24.12.1", Registry: &aquag2.Registry{}},
+			wantFresh: true,
+		},
+		{
+			name: "a patch older than one held of its line",
+			v:    &version{Version: "v26.14.1", Registry: &aquag2.Registry{}},
+		},
+		{
+			name:      "the release after the prereleases of its line",
+			v:         &version{Version: "v27.0.0", Registry: &aquag2.Registry{}},
+			wantFresh: true,
+		},
+		{
+			name:      "the first of a new line",
+			v:         &version{Version: "v28.0.0", Registry: &aquag2.Registry{}},
+			wantFresh: true,
+		},
+		{
+			name: "the first of an old line the registry holds nothing of",
+			v:    &version{Version: "v19.0.0", Registry: &aquag2.Registry{}},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if got := newRelease(tt.v, nil, held, genTime); got != tt.wantFresh {
+				t.Errorf("newRelease = %v, want %v", got, tt.wantFresh)
+			}
+		})
+	}
+}
+
 // What the version held is compared with includes the environments it waits for, read from
 // the version they are waited for from; once its until has passed they count as not covered,
 // which a person has been told about already.
