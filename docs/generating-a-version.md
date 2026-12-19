@@ -104,7 +104,7 @@ release can't be read for. A person edits it from then on.
 - A checksum file signed with cosign is verified, and every entry's digest is held to it. A
   checksum file nobody signed vouches for nothing and isn't read.
 - `checksum.cosign.enabled: false` in the definition or a `version_override` turns that
-  check off for those versions: the checksum file isn't read, and each entry is held to the
+  check off for the versions it applies to: the checksum file isn't read, and each entry is held to the
   digest GitHub reports where it reports one, or carries the digest taken when it was
   generated. It is for a release whose signature can't be verified any more, such as one
   made with a certificate today's trusted root no longer vouches for.
@@ -112,9 +112,14 @@ release can't be read for. A person edits it from then on.
   to cosign when it verifies the checksum file. Nothing else in the checksum settings is
   read: the checksum file and who signed it are found in the release.
 - Both are read only at the top of the definition and in `version_overrides`, not in an
-  environment's `overrides`. In a definition any version of which is a `github_release`,
-  `ar2 tidy` and the conversion keep them there. `ar2 tidy` drops the rest of the checksum
-  settings.
+  environment's `overrides`. A `version_override` that says anything under `checksum`
+  replaces the definition's checksum settings as a whole, so the definition's don't apply
+  to its versions.
+- In a definition any version of which is a `github_release`, `ar2 tidy` and the conversion
+  keep these settings there. `ar2 tidy` drops the rest of the checksum settings. Where the
+  definition keeps some and a `version_override`'s own checksum settings said nothing about
+  signing, the override is left with `checksum.cosign.enabled: true`: its versions go on
+  checking the signature without the definition's settings, as they did.
 - Signatures and signed checksum files are inferred only for releases on GitHub, not on
   GitLab or the other forges.
 
