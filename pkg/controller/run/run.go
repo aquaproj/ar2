@@ -592,9 +592,14 @@ func (c *Controller) passedOver(logger *slog.Logger, candidate *Candidate, inFli
 	}
 	if head, ok := c.g2.HeadBranch(candidate.Name); ok {
 		if _, inFlight := inFlight[head]; inFlight {
-			// A pull request for this package is still open. Opening a second one
-			// would write the same versions.json and conflict on merge, and if the
-			// first is open because its CI failed, a copy of it helps no one.
+			// A pull request for the package as a whole is still open on its head
+			// branch: an add, a tidy, a rename, a regeneration or a removal's. Some of
+			// them would cross versions generated now. A package being added has no
+			// definition on the default branch yet, so its versions would be generated
+			// without the one the add brings. A removal lists the versions it takes
+			// out when it is opened, so a version merged meanwhile would outlive it. A
+			// rename changes the name the versions are generated under. The package
+			// waits for any of them rather than telling them apart.
 			logger.Debug("skipping a package with an open pull request", "package", candidate.Name)
 			return true
 		}

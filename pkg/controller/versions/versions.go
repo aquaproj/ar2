@@ -71,8 +71,7 @@ var errNotID = errors.New("not a package id")
 //
 // A pull request adding a version, or generating versions again, leaves the package's list
 // alone, because two pull requests open for one package would conflict on it. So the list
-// falls behind when one merges, and this is what brings it up: it is run for the packages a
-// merge touched.
+// falls behind when one merges, and this is what brings it up.
 //
 // Each list is made from the base branch, and committed onto the open pull request when
 // there is one, which only ever changes lists: what it holds of an older base is replaced by
