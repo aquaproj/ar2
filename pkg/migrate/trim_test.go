@@ -121,9 +121,9 @@ func pnpm(musl string) *aquaregistry.PackageInfo {
 	}
 }
 
-// aqua-registry verifies an asset against the checksum file. A generated entry carries
-// the digest of the asset itself and has nowhere to say that the file exists, so a
-// definition saying where it is, signature and all, says it to nobody.
+// The generator finds a release's checksum file in its asset list, so a definition saying
+// where it is, and who signed it, says it to nobody. For a package that isn't a release
+// nothing reads the file at all.
 func TestConfig_checksumGoes(t *testing.T) {
 	t.Parallel()
 	signed := &aquaregistry.Checksum{
@@ -142,7 +142,7 @@ func TestConfig_checksumGoes(t *testing.T) {
 		},
 		{
 			// An http package keeps everything else, because a release says nothing
-			// about a URL. The checksum file is read by nobody whatever the type is.
+			// about a URL. Its checksum file is read by nobody.
 			Type: "http", URL: "https://example.com/{{.Version}}",
 			Checksum: signed,
 			VersionOverrides: []*aquaregistry.VersionOverride{
@@ -268,5 +268,152 @@ func TestConfig_overrideFormatWithFiles(t *testing.T) {
 	}
 	if got := cfg.Overrides[0].Format; got != "zip" {
 		t.Errorf("the Windows override's format is %q, want zip", got)
+	}
+}
+
+// checksumCase is a definition in aqua-registry, and the checksum settings its conversion
+// should carry: the top level's, and the version_overrides' by constraint.
+type checksumCase struct {
+	name      string
+	pkgInfo   *aquaregistry.PackageInfo
+	checksum  *aquaregistry.Checksum
+	overrides map[string]*aquaregistry.Checksum
+}
+
+//nolint:gochecknoglobals // shared by the cases, as values a test reads
+var (
+	checksumOff, checksumOn = false, true
+	located                 = &aquaregistry.Checksum{Type: "github_release", Asset: "checksums.txt", Algorithm: "sha256"}
+)
+
+// releaseChecksumCases are packages released on GitHub.
+func releaseChecksumCases() []checksumCase {
+	off, on := &checksumOff, &checksumOn
+	return []checksumCase{
+		{
+			// The options naming the key and the signature go: the release is what says
+			// those. The check turned off makes the options moot, so they go too.
+			name: "the signing settings of a release",
+			pkgInfo: &aquaregistry.PackageInfo{
+				Type: "github_release", RepoOwner: "charmbracelet", RepoName: "skate",
+				VersionConstraints: `semver(">= 1.0.0")`,
+				VersionOverrides: []*aquaregistry.VersionOverride{
+					{VersionConstraints: `semver(">= 0.3.0")`, Checksum: &aquaregistry.Checksum{
+						Type: "github_release", Asset: "checksums.txt", Algorithm: "sha256",
+						Cosign: &aquaregistry.Cosign{Opts: []string{
+							"--key", "https://example.com/cosign.pub", "--insecure-ignore-tlog",
+						}},
+					}},
+					{VersionConstraints: `semver(">= 0.1.4")`, Checksum: &aquaregistry.Checksum{
+						Cosign: &aquaregistry.Cosign{Enabled: off, Opts: []string{"--insecure-ignore-sct"}},
+					}},
+					{VersionConstraints: "true", Checksum: located},
+				},
+			},
+			overrides: map[string]*aquaregistry.Checksum{
+				`semver(">= 0.3.0")`: {Cosign: &aquaregistry.Cosign{Opts: []string{"--insecure-ignore-tlog"}}},
+				`semver(">= 0.1.4")`: {Cosign: &aquaregistry.Cosign{Enabled: off}},
+			},
+		},
+		{
+			// An override's checksum settings replace the top level's whole. One saying
+			// only where the file is kept its versions checking the signature; going, it
+			// would hand them the top level's tlog exemption. One saying nothing inherits
+			// it, as it did.
+			name: "an override that shields its versions from the top level's",
+			pkgInfo: &aquaregistry.PackageInfo{
+				Type: "github_release", RepoOwner: "argoproj", RepoName: "argo-workflows",
+				VersionConstraints: `semver(">= 3.0.0")`,
+				Checksum: &aquaregistry.Checksum{
+					Type: "github_release", Asset: "checksums.txt",
+					Cosign: &aquaregistry.Cosign{Opts: []string{"--insecure-ignore-tlog"}},
+				},
+				VersionOverrides: []*aquaregistry.VersionOverride{
+					{VersionConstraints: `semver(">= 2.0.0")`, Checksum: located, Format: "zip"},
+					{VersionConstraints: "true", Format: "tar.gz"},
+				},
+			},
+			checksum: &aquaregistry.Checksum{Cosign: &aquaregistry.Cosign{Opts: []string{"--insecure-ignore-tlog"}}},
+			overrides: map[string]*aquaregistry.Checksum{
+				`semver(">= 2.0.0")`: {Cosign: &aquaregistry.Cosign{Enabled: on}},
+			},
+		},
+	}
+}
+
+// otherChecksumCases are packages of another type, some of whose versions may be released.
+func otherChecksumCases() []checksumCase {
+	off, on := &checksumOff, &checksumOn
+	return []checksumCase{
+		{
+			// A go_install package whose later versions are released: those are generated
+			// from the release, and read the signing settings like any other.
+			name: "a package of another type with released versions",
+			pkgInfo: &aquaregistry.PackageInfo{
+				Type: "go_install", RepoOwner: "vburenin", RepoName: "ifacemaker",
+				VersionConstraints: `semver(">= 2.0.0")`,
+				Checksum:           &aquaregistry.Checksum{Cosign: &aquaregistry.Cosign{Enabled: off}, Type: "github_release"},
+				VersionOverrides: []*aquaregistry.VersionOverride{
+					{VersionConstraints: "true", Type: "github_release", Checksum: located},
+				},
+			},
+			checksum: &aquaregistry.Checksum{Cosign: &aquaregistry.Cosign{Enabled: off}},
+			overrides: map[string]*aquaregistry.Checksum{
+				"true": {Cosign: &aquaregistry.Cosign{Enabled: on}},
+			},
+		},
+		{
+			// With no constraint of its own the top level is all v1 ever read, so the
+			// override that would have made versions a release doesn't survive, and
+			// nothing reads the settings kept for it.
+			name: "a package of another type whose released versions are unreachable",
+			pkgInfo: &aquaregistry.PackageInfo{
+				Type: "go_install", RepoOwner: "vburenin", RepoName: "ifacemaker",
+				Checksum: &aquaregistry.Checksum{Cosign: &aquaregistry.Cosign{Enabled: off}},
+				VersionOverrides: []*aquaregistry.VersionOverride{
+					{VersionConstraints: "true", Type: "github_release"},
+				},
+			},
+		},
+		{
+			name: "a package of another type with no released versions",
+			pkgInfo: &aquaregistry.PackageInfo{
+				Type: "http", URL: "https://example.com/{{.Version}}",
+				VersionConstraints: `semver(">= 2.0.0")`,
+				Checksum:           &aquaregistry.Checksum{Cosign: &aquaregistry.Cosign{Enabled: off}},
+				VersionOverrides: []*aquaregistry.VersionOverride{
+					{VersionConstraints: "true", URL: "https://example.com/old/{{.Version}}", Checksum: located},
+				},
+			},
+		},
+	}
+}
+
+// What generating a version reads of the checksum settings is whether to check the checksum
+// file's signature and how far to trust it, which a person decided. That stays, at the top
+// level and in each version_override; where the file is and who signed it go.
+func TestConfig_checksumSigningStays(t *testing.T) {
+	t.Parallel()
+	for _, d := range append(releaseChecksumCases(), otherChecksumCases()...) {
+		t.Run(d.name, func(t *testing.T) {
+			t.Parallel()
+			got, _ := migrate.Config("cli/cli", d.pkgInfo, nil)
+			if diff := cmp.Diff(d.checksum, got.Checksum); diff != "" {
+				t.Errorf("the top level's checksum settings are wrong (-want +got):\n%s", diff)
+			}
+			overrides := map[string]*aquaregistry.Checksum{}
+			for _, vo := range got.VersionOverrides {
+				if vo.Checksum != nil {
+					overrides[vo.VersionConstraints] = vo.Checksum
+				}
+			}
+			want := d.overrides
+			if want == nil {
+				want = map[string]*aquaregistry.Checksum{}
+			}
+			if diff := cmp.Diff(want, overrides); diff != "" {
+				t.Errorf("the overrides' checksum settings are wrong (-want +got):\n%s", diff)
+			}
+		})
 	}
 }

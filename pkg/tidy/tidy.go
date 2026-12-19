@@ -56,8 +56,15 @@ var variantAssetKeys = []string{"asset", "url", "format"} //nolint:gochecknoglob
 type Removed struct {
 	// Spellings are the replacements that went, as "<platform>: <spelling>".
 	Spellings []string
-	// Checksums is how many checksum blocks went.
+	// Checksums is how many checksum blocks went or were cut down to their signing
+	// settings, in a definition some version of which is a GitHub release.
 	Checksums int
+	// SigningKept is how many of Checksums were cut down rather than taken out: to the
+	// signing settings, or to the one saying the signature is checked.
+	SigningKept int
+	// UnreadChecksums is how many checksum blocks went from a definition none of whose
+	// versions is a GitHub release.
+	UnreadChecksums int
 	// Overrides is how many overrides went for saying nothing.
 	Overrides int
 	// VariantAssets is how many variants' assets went for saying their libc in the name.
@@ -66,12 +73,12 @@ type Removed struct {
 
 // Any reports whether anything went.
 func (r *Removed) Any() bool {
-	return len(r.Spellings) > 0 || r.Checksums > 0 || r.Overrides > 0 || r.VariantAssets > 0
+	return len(r.Spellings) > 0 || r.Checksums > 0 || r.UnreadChecksums > 0 || r.Overrides > 0 || r.VariantAssets > 0
 }
 
 // Definition takes out of a definition what it doesn't have to say: the spellings the
-// parser works out for itself, where the checksum file is, and an override left saying
-// nothing but which environment it is for. It says what went.
+// parser works out for itself, the checksum settings nothing reads, and an override left
+// saying nothing but which environment it is for. It says what went.
 //
 // The file is edited as a syntax tree rather than read into a definition and written back
 // out. A package's definition is a file a maintainer edits: the comment saying
@@ -97,23 +104,20 @@ func Definition(content string) (string, *Removed, error) {
 	if len(file.Docs) == 0 {
 		return content, removed, nil
 	}
-	nodes := mappings(file.Docs[0].Body)
-	// The spellings are read off the asset names, so they are the parser's to work out
-	// only where there are asset names: a package the registry downloads by a URL puts
-	// the platform into that URL through the replacements, and nothing else in the
-	// definition says what it should be. Taking them out of one leaves a URL asking for
-	// darwin/amd64 where the release publishes darwin/x64.
-	github := releasedOnGitHub(nodes)
+	// The checksum settings a version reads are tidied first, each as a whole by what is
+	// read of it, and what is inside any checksum settings is left out of the rest: the
+	// spellings a checksum file's name is built with aren't the package's, nor is a
+	// pattern's checksum field a block of its own.
+	//
+	// Whether the spellings go is decided on the file as it was, as it always has been.
+	github := releasedOnGitHub(mappings(file.Docs[0].Body))
+	read, tidied, err := tidyChecksums(file.Docs[0].Body, removed)
+	if err != nil {
+		return "", nil, err
+	}
+	nodes := withoutChecksumSettings(file.Docs[0].Body)
 	for _, mapping := range nodes {
-		if github {
-			removed.Spellings = append(removed.Spellings, trim(mapping)...)
-			if dropVariantAsset(mapping) {
-				removed.VariantAssets++
-			}
-		}
-		if dropChecksum(mapping) {
-			removed.Checksums++
-		}
+		tidyFields(mapping, github, read, tidied, removed)
 	}
 	// After the fields rather than with them, because an override saying nothing is what
 	// taking the last field out of one leaves behind.
@@ -125,7 +129,14 @@ func Definition(content string) (string, *Removed, error) {
 	}
 	// Exactly one newline at the end, whether or not the rendering kept the one the
 	// file had.
-	return strings.TrimSuffix(file.String(), "\n") + "\n", removed, nil
+	out := strings.TrimSuffix(file.String(), "\n") + "\n"
+	// The pull request merges itself, so a definition the edit left unreadable fails
+	// here rather than on the default branch.
+	var check any
+	if err := yaml.Unmarshal([]byte(out), &check); err != nil {
+		return "", nil, fmt.Errorf("the tidied definition isn't YAML: %w", err)
+	}
+	return out, removed, nil
 }
 
 // releasedOnGitHub reports whether every type the definition names is a GitHub release.
@@ -152,14 +163,42 @@ func releasedOnGitHub(nodes []*ast.MappingNode) bool {
 	return found
 }
 
-// dropChecksum takes the checksum file out of the mapping, and says whether there was
-// one.
+// tidyFields takes out of one mapping the fields it doesn't have to say, and counts them in
+// removed. tidied are the mappings whose checksum settings tidyChecksums has already
+// tidied, and read whether a version reads them.
 //
-// aqua-registry verifies an asset against that file. Here every entry carries the digest
-// of the asset itself, taken when it was generated and checked again by the branch's CI
-// on a machine of the environment the entry is for, so nothing ever reads the file --
-// not even to know it exists. A definition saying where it is, and how its signature is
-// checked, says it to nobody.
+// The spellings are read off the asset names, so they are the parser's to work out only
+// where there are asset names: a package the registry downloads by a URL puts the platform
+// into that URL through the replacements, and nothing else in the definition says what it
+// should be. Taking them out of one leaves a URL asking for darwin/amd64 where the release
+// publishes darwin/x64.
+func tidyFields(mapping *ast.MappingNode, github, read bool, tidied map[*ast.MappingNode]struct{}, removed *Removed) {
+	if github {
+		removed.Spellings = append(removed.Spellings, trim(mapping)...)
+		if dropVariantAsset(mapping) {
+			removed.VariantAssets++
+		}
+	}
+	if _, ok := tidied[mapping]; ok {
+		return
+	}
+	if !dropChecksum(mapping) {
+		return
+	}
+	if read {
+		removed.Checksums++
+	} else {
+		removed.UnreadChecksums++
+	}
+}
+
+// dropChecksum takes the checksum settings out of the mapping, and says whether there were
+// any.
+//
+// It is for the settings nothing reads: those of an override of one environment, which
+// generating a version never applies, and every one of a definition no version of which is
+// a GitHub release, which is never read for a checksum file. The settings a version reads
+// are tidyChecksums'.
 func dropChecksum(mapping *ast.MappingNode) bool {
 	value := mappingValue(mapping, checksumKey)
 	if value == nil {
@@ -189,6 +228,32 @@ func dropVariantAsset(mapping *ast.MappingNode) bool {
 		}
 	}
 	return true
+}
+
+// withoutChecksumSettings is every mapping node in the document but those inside checksum
+// settings, which tidyChecksums has already tidied as a whole.
+func withoutChecksumSettings(node ast.Node) []*ast.MappingNode {
+	var out []*ast.MappingNode
+	switch t := node.(type) {
+	case *ast.MappingNode:
+		out = append(out, t)
+		for _, value := range t.Values {
+			if key, ok := value.Key.(*ast.StringNode); ok && key.Value == checksumKey {
+				continue
+			}
+			out = append(out, withoutChecksumSettings(value.Value)...)
+		}
+	case *ast.MappingValueNode:
+		if key, ok := t.Key.(*ast.StringNode); ok && key.Value == checksumKey {
+			return nil
+		}
+		out = append(out, withoutChecksumSettings(t.Value)...)
+	case *ast.SequenceNode:
+		for _, value := range t.Values {
+			out = append(out, withoutChecksumSettings(value)...)
+		}
+	}
+	return out
 }
 
 // mappings is every mapping node in the document, so that a replacements block is found

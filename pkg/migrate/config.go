@@ -102,6 +102,11 @@ func Config(pkgName string, base *aquaregistry.PackageInfo, scaffold *genrgst.Ra
 	// resolve to no asset at all.
 	if strings.TrimSpace(base.VersionConstraints) == "" && len(pkgInfo.VersionOverrides) > 0 {
 		pkgInfo.VersionOverrides = nil
+		if pkgInfo.Type != aquaregistry.PkgInfoTypeGitHubRelease {
+			// The signing settings were kept for the versions an override made a GitHub
+			// release, and none of those is left to make one.
+			pkgInfo.Checksum = nil
+		}
 		unreachable := make([]string, 0, len(base.VersionOverrides))
 		for _, vo := range base.VersionOverrides {
 			unreachable = append(unreachable, vo.VersionConstraints)

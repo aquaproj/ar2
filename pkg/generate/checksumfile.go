@@ -9,6 +9,7 @@ import (
 	"github.com/aquaproj/aqua/v2/pkg/checksum"
 	aquaregistry "github.com/aquaproj/aqua/v2/pkg/config/registry"
 	genrgst "github.com/aquaproj/aqua/v2/pkg/controller/generate-registry"
+	"github.com/aquaproj/ar2/pkg/migrate"
 )
 
 // ChecksumFile is a checksum file of the release and the signature that vouches for it.
@@ -72,49 +73,22 @@ func (g *Generator) signedChecksumFiles(ctx context.Context, logger *slog.Logger
 	return out
 }
 
-// checksumSigningOff is checksum.cosign.enabled: false, which the definition says for a version
-// whose checksum files are signed in a way that can't be checked any more.
-//
-// charmbracelet/skate's v0.1.4 to v0.2.0 sign checksums.txt with a certificate from the
-// Sigstore of 2022, which the trusted root cosign verifies against today no longer vouches
-// for: "leaf certificate verification failed". Nothing about the release is wrong, and
-// nothing a definition can say makes the signature check out, so the versions were never
-// published. A person who has looked says so, for those versions, and each entry is still
-// held to the digest GitHub reports for its asset.
+// checksumSigningOff is checksum.cosign.enabled: false: see migrate.ChecksumSigningOff. Each
+// entry is still held to the digest GitHub reports for its asset, where it reports one.
 func checksumSigningOff(base *aquaregistry.PackageInfo) bool {
-	if base == nil || base.Checksum == nil || base.Checksum.Cosign == nil {
+	if base == nil {
 		return false
 	}
-	return base.Checksum.Cosign.Enabled != nil && !*base.Checksum.Cosign.Enabled
+	return migrate.ChecksumSigningOff(base.Checksum)
 }
 
-// uninferableFlags are the cosign options a definition may give for a checksum file's
-// signature: the ones that say how far to trust it, which nothing in the release says.
-//
-// Who signed, and where the signature and certificate are, are read off the release, so a
-// definition naming them would only be a second answer that can be wrong. Whether to accept
-// a certificate without an embedded SCT, or a signature missing from the transparency log, is
-// a person's decision about one release: orlangure/gocovsh's v0.5.0 and v0.5.1 sign
-// checksums.txt with a certificate that carries no SCT, which cosign refuses today, and the
-// signer is still the release workflow.
-var uninferableFlags = map[string]struct{}{ //nolint:gochecknoglobals
-	"--insecure-ignore-sct":  {},
-	"--insecure-ignore-tlog": {},
-}
-
-// uninferableOpts returns the options of the definition's checksum.cosign.opts that are among
-// uninferableFlags, in the order given. Any other option there is left out.
+// uninferableOpts returns the options of the definition's checksum.cosign.opts that the
+// signature can't tell, in the order given: see migrate.ChecksumSigningOpts.
 func uninferableOpts(base *aquaregistry.PackageInfo) []string {
-	if base == nil || base.Checksum == nil || base.Checksum.Cosign == nil {
+	if base == nil {
 		return nil
 	}
-	var opts []string
-	for _, opt := range base.Checksum.Cosign.Opts {
-		if _, ok := uninferableFlags[opt]; ok {
-			opts = append(opts, opt)
-		}
-	}
-	return opts
+	return migrate.ChecksumSigningOpts(base.Checksum)
 }
 
 // withOpts appends the options that aren't already there.
