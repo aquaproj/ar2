@@ -78,7 +78,7 @@ func structured(c *aquaregistry.Cosign, flag, value string, asset *generate.Asse
 	files := map[string]**aquaregistry.DownloadedFile{
 		"--signature":   &c.Signature,
 		"--certificate": &c.Certificate,
-		"--key":         &c.Key,
+		flagKey:         &c.Key,
 		"--bundle":      &c.Bundle,
 	}
 	field, ok := files[flag]

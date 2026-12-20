@@ -122,7 +122,7 @@ func pnpm(musl string) *aquaregistry.PackageInfo {
 }
 
 // The generator finds a release's checksum file in its asset list, so a definition saying
-// where it is, and who signed it, says it to nobody. For a package that isn't a release
+// where it is, and where its certificate is, says it to nobody. For a package that isn't a release
 // nothing reads the file at all.
 func TestConfig_checksumGoes(t *testing.T) {
 	t.Parallel()
@@ -130,7 +130,7 @@ func TestConfig_checksumGoes(t *testing.T) {
 		Type:      "github_release",
 		Asset:     "grype_{{trimV .Version}}_checksums.txt",
 		Algorithm: "sha256",
-		Cosign:    &aquaregistry.Cosign{Opts: []string{"--certificate-identity-regexp", "anything"}},
+		Cosign:    &aquaregistry.Cosign{Opts: []string{"--certificate", "https://example.com/checksums.txt.pem"}},
 	}
 	for _, pkgInfo := range []*aquaregistry.PackageInfo{
 		{

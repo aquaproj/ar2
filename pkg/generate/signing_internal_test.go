@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"log/slog"
 	"math/big"
 	"net/http"
@@ -39,12 +40,15 @@ func discardLogger() *slog.Logger {
 
 // keylessBundle is a Sigstore bundle of the kind keyless signing produces: a Fulcio
 // certificate naming the workflow that asked for it and the issuer that vouched for it.
-func keylessBundle(t *testing.T, identity, issuer string) []byte {
+//
+// repository, when given, is the repository the run belonged to, which Fulcio records in an
+// extension of its own.
+func keylessBundle(t *testing.T, identity, issuer string, repository ...string) []byte {
 	t.Helper()
 	b, err := json.Marshal(map[string]any{
 		"mediaType": "application/vnd.dev.sigstore.bundle.v0.3+json",
 		"verificationMaterial": map[string]any{
-			"certificate": map[string]any{"rawBytes": fulcioCertificate(t, identity, issuer)},
+			"certificate": map[string]any{"rawBytes": fulcioCertificate(t, identity, issuer, repository...)},
 		},
 	})
 	if err != nil {
@@ -55,14 +59,14 @@ func keylessBundle(t *testing.T, identity, issuer string) []byte {
 
 // certificatePEM is the same certificate as the release publishes it beside a signature,
 // which is PEM rather than the bundle's DER.
-func certificatePEM(t *testing.T, identity, issuer string) []byte {
+func certificatePEM(t *testing.T, identity, issuer string, repository ...string) []byte {
 	t.Helper()
-	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: fulcioCertificate(t, identity, issuer)})
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: fulcioCertificate(t, identity, issuer, repository...)})
 }
 
 // fulcioCertificate is a certificate of the kind Fulcio issues to a workflow: the
 // workflow in a URI of the subject, and the issuer in the extension Fulcio records it in.
-func fulcioCertificate(t *testing.T, identity, issuer string) []byte {
+func fulcioCertificate(t *testing.T, identity, issuer string, repository ...string) []byte {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -94,6 +98,17 @@ func fulcioCertificate(t *testing.T, identity, issuer string) []byte {
 		ExtraExtensions: []pkix.Extension{
 			{Id: oidIssuerV2, Value: value},
 		},
+	}
+	for _, repo := range repository {
+		// The deprecated extension holds the value as it is, and the one that replaced it
+		// holds the repository's URL as a DER string.
+		url, err := asn1.MarshalWithParams(githubPrefix+repo, "utf8")
+		if err != nil {
+			t.Fatal(err)
+		}
+		template.ExtraExtensions = append(template.ExtraExtensions,
+			pkix.Extension{Id: oidRepositoryV1, Value: []byte(repo)},
+			pkix.Extension{Id: oidRepositoryV2, Value: url})
 	}
 	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
 	if err != nil {
@@ -178,7 +193,7 @@ func TestInferSigning(t *testing.T) {
 		&aquag2.Asset{OS: "darwin", Arch: "amd64", Asset: "cosign-darwin-amd64"},
 		&aquag2.Asset{OS: "linux", Arch: "amd64", Asset: "cosign-linux-amd64"},
 	)
-	err := g.inferSigning(context.Background(), discardLogger(), input(), reg,
+	_, err := g.inferSigning(context.Background(), discardLogger(), input(), nil, reg,
 		names("cosign-darwin-amd64", "cosign-darwin-amd64.sigstore.json", "cosign-linux-amd64"))
 	if err != nil {
 		t.Fatal(err)
@@ -211,10 +226,10 @@ func TestInferSigning_certificate(t *testing.T) {
 		signedBy = "https://github.com/smallstep/workflows/.github/workflows/goreleaser.yml@refs/heads/main"
 	)
 	download := "/smallstep/certificates/releases/download/v0.28.4/"
-	g := serving(t, map[string][]byte{download + asset + ".pem": certificatePEM(t, signedBy, issuer)})
+	g := serving(t, map[string][]byte{download + asset + ".pem": certificatePEM(t, signedBy, issuer, "smallstep/certificates")})
 	reg := registryOf(&aquag2.Asset{OS: "darwin", Arch: "arm64", Asset: asset})
 	in := &Input{PkgName: "smallstep/certificates", Version: "v0.28.4"}
-	if err := g.inferSigning(context.Background(), discardLogger(), in, reg,
+	if _, err := g.inferSigning(context.Background(), discardLogger(), in, nil, reg,
 		names(asset, asset+".sig", asset+".pem")); err != nil {
 		t.Fatal(err)
 	}
@@ -229,6 +244,7 @@ func TestInferSigning_certificate(t *testing.T) {
 		"--certificate-identity", signedBy,
 		"--certificate-oidc-issuer", issuer,
 		"--signature", url + ".sig",
+		"--certificate-github-workflow-repository", "smallstep/certificates",
 	}
 	if diff := cmp.Diff(want, got.Opts); diff != "" {
 		t.Error(diff)
@@ -260,9 +276,10 @@ func TestParseCertificateSigner_base64(t *testing.T) {
 func TestHeldTo(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
-		name string
-		opts []string
-		want []string
+		name       string
+		opts       []string
+		repository string
+		want       []string
 	}{
 		{
 			name: "a regexp becomes the identity it was a pattern for",
@@ -284,11 +301,23 @@ func TestHeldTo(t *testing.T) {
 			opts: []string{"--certificate-oidc-issuer"},
 			want: []string{"--certificate-oidc-issuer", issuer, "--certificate-identity", identity},
 		},
+		{
+			name:       "the repository the run belonged to is held to, in place of one already there",
+			opts:       []string{"--certificate-github-workflow-repository", "someone/else", "--signature", "a.sig"},
+			repository: "sigstore/cosign",
+			want:       []string{"--signature", "a.sig", "--certificate-identity", identity, "--certificate-oidc-issuer", issuer, "--certificate-github-workflow-repository", "sigstore/cosign"},
+		},
+		{
+			name: "an identity given twice is held to once",
+			opts: []string{"--certificate-identity", "a", "--certificate-identity-regexp", "b"},
+			want: []string{"--certificate-identity", identity, "--certificate-oidc-issuer", issuer},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			if diff := cmp.Diff(tt.want, heldTo(tt.opts, &signer{Identity: identity, Issuer: issuer})); diff != "" {
+			s := &signer{Identity: identity, Issuer: issuer, Repository: tt.repository}
+			if diff := cmp.Diff(tt.want, heldTo(tt.opts, s)); diff != "" {
 				t.Error(diff)
 			}
 		})
@@ -302,7 +331,7 @@ func TestInferSigning_signedWithAKey(t *testing.T) {
 	t.Parallel()
 	g := serving(t, map[string][]byte{bundlePath: keyBundle(t)})
 	reg := registryOf(&aquag2.Asset{OS: "darwin", Arch: "amd64", Asset: "cosign-darwin-amd64"})
-	if err := g.inferSigning(context.Background(), discardLogger(), input(), reg,
+	if _, err := g.inferSigning(context.Background(), discardLogger(), input(), nil, reg,
 		names("cosign-darwin-amd64", "cosign-darwin-amd64.sigstore.json")); err != nil {
 		t.Fatal(err)
 	}
@@ -311,22 +340,97 @@ func TestInferSigning_signedWithAKey(t *testing.T) {
 	}
 }
 
-// Reading the bundle is how the assumption is improved, not how it is made. One that
-// can't be read leaves it to the verification that follows.
+// A bundle that can't be read leaves the signature to cosign, held to who signs the
+// package: a run of its repository. It isn't the inference's assumption, which names a
+// workflow and not where it ran, and a failure under it isn't a guess that was wrong.
 func TestInferSigning_bundleUnreadable(t *testing.T) {
 	t.Parallel()
 	g := serving(t, nil)
 	reg := registryOf(&aquag2.Asset{OS: "darwin", Arch: "amd64", Asset: "cosign-darwin-amd64"})
-	if err := g.inferSigning(context.Background(), discardLogger(), input(), reg,
-		names("cosign-darwin-amd64", "cosign-darwin-amd64.sigstore.json")); err != nil {
+	unread, err := g.inferSigning(context.Background(), discardLogger(), input(), nil, reg,
+		names("cosign-darwin-amd64", "cosign-darwin-amd64.sigstore.json"))
+	if err != nil {
 		t.Fatal(err)
+	}
+	if !unread {
+		t.Error("an entry verified against the expectation isn't said to be")
 	}
 	got := reg.Assets[0].Cosign
 	if got == nil {
 		t.Fatal("the configuration was dropped over a bundle that couldn't be read")
 	}
-	if !strings.Contains(strings.Join(got.Opts, " "), "sigstore/cosign") {
-		t.Errorf("the identity isn't held to the repository: %v", got.Opts)
+	want := []string{
+		"--certificate-identity-regexp", `^https://github\.com/`,
+		"--certificate-oidc-issuer", issuer,
+		"--certificate-github-workflow-repository", "sigstore/cosign",
+	}
+	if diff := cmp.Diff(want, got.Opts); diff != "" {
+		t.Error(diff)
+	}
+}
+
+// A release signed by a run of another repository isn't the package's, whatever workflow it
+// ran: a reusable workflow can be called by anyone. Nor is one signed by an account, unless a
+// definition names it. Either stops the version rather than being dropped as a guess.
+func TestInferSigning_foreignSigner(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name   string
+		bundle func(t *testing.T) []byte
+	}{
+		{
+			name: "a run of another repository",
+			bundle: func(t *testing.T) []byte {
+				t.Helper()
+				return keylessBundle(t, identity, issuer, "attacker/fork")
+			},
+		},
+		{
+			name: "a workflow of another repository, the certificate not saying where it ran",
+			bundle: func(t *testing.T) []byte {
+				t.Helper()
+				return keylessBundle(t, "https://github.com/attacker/fork/.github/workflows/release.yml@refs/tags/v2.6.1", issuer)
+			},
+		},
+		{
+			name: "an account",
+			bundle: func(t *testing.T) []byte {
+				t.Helper()
+				return keylessBundle(t, "someone@example.com", "https://accounts.google.com")
+			},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			g := serving(t, map[string][]byte{bundlePath: tt.bundle(t)})
+			reg := registryOf(&aquag2.Asset{OS: "darwin", Arch: "amd64", Asset: "cosign-darwin-amd64"})
+			_, err := g.inferSigning(context.Background(), discardLogger(), input(), nil, reg,
+				names("cosign-darwin-amd64", "cosign-darwin-amd64.sigstore.json"))
+			if !errors.Is(err, ErrForeignSigner) {
+				t.Fatalf("the signer wasn't refused: %v", err)
+			}
+		})
+	}
+}
+
+// A reusable workflow in another repository signs the package's release, and the run was the
+// package's: that is the package's signer.
+func TestInferSigning_reusableWorkflow(t *testing.T) {
+	t.Parallel()
+	signedBy := "https://github.com/suzuki-shunsuke/go-release-workflow/.github/workflows/release.yaml@refs/heads/main"
+	g := serving(t, map[string][]byte{bundlePath: keylessBundle(t, signedBy, issuer, "sigstore/cosign")})
+	reg := registryOf(&aquag2.Asset{OS: "darwin", Arch: "amd64", Asset: "cosign-darwin-amd64"})
+	if _, err := g.inferSigning(context.Background(), discardLogger(), input(), nil, reg,
+		names("cosign-darwin-amd64", "cosign-darwin-amd64.sigstore.json")); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"--certificate-identity", signedBy,
+		"--certificate-oidc-issuer", issuer,
+		"--certificate-github-workflow-repository", "sigstore/cosign",
+	}
+	if diff := cmp.Diff(want, reg.Assets[0].Cosign.Opts); diff != "" {
+		t.Error(diff)
 	}
 }
 
@@ -337,7 +441,7 @@ func TestInferSigning_definitionWins(t *testing.T) {
 	declared := &aquaregistry.Cosign{Opts: []string{"--certificate-identity", "exactly this one"}}
 	g := serving(t, nil)
 	reg := registryOf(&aquag2.Asset{OS: "darwin", Arch: "amd64", Asset: "cosign-darwin-amd64", Cosign: declared})
-	if err := g.inferSigning(context.Background(), discardLogger(), input(), reg,
+	if _, err := g.inferSigning(context.Background(), discardLogger(), input(), nil, reg,
 		names("cosign-darwin-amd64", "cosign-darwin-amd64.sigstore.json")); err != nil {
 		t.Fatal(err)
 	}

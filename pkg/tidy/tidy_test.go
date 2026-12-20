@@ -35,10 +35,10 @@ func definitionCases() []definitionCase {
 func checksumCases() []definitionCase {
 	return []definitionCase{
 		{
-			// Generating a version reads whether to check the checksum file's signature
-			// and how far to trust it, which a person decided, so that stays with the
-			// comment saying why. Where the file is and who signed it go, as does what
-			// an override of one environment says, which no version reads.
+			// Generating a version reads whether to check the checksum file's signature,
+			// how far to trust it and who signs it, which a person decided, so that stays
+			// with the comment saying why. Where the file is and where the key is go, as
+			// does what an override of one environment says, which no version reads.
 			name:        "the checksum file's signing settings stay",
 			fixture:     "signing",
 			checksums:   4,

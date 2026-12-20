@@ -205,7 +205,8 @@ func keepOnly(node ast.Node, key string) *ast.MappingValueNode {
 	return found
 }
 
-// keepSigningFlags takes out of a sequence of options every one that isn't a signing flag.
+// keepSigningFlags takes out of a sequence of options every one that isn't a signing flag, or
+// the value of a signer flag.
 //
 // The comment above an option goes with it. goccy keeps the comment above the first one on
 // the sequence itself and the others in a list beside the values, which it prints only
@@ -216,8 +217,12 @@ func keepSigningFlags(seq *ast.SequenceNode) {
 	var values []ast.Node
 	var heads []*ast.CommentGroupNode
 	var kept []*ast.SequenceEntryNode
+	valueOf := false
 	for i, value := range seq.Values {
-		if !migrate.IsChecksumSigningFlag(scalar(value)) {
+		// A signer flag is followed by its value, which goes or stays with it.
+		keep := valueOf || migrate.IsChecksumSigningFlag(scalar(value))
+		valueOf = !valueOf && migrate.IsChecksumSignerFlag(scalar(value))
+		if !keep {
 			if i == 0 {
 				seq.Comment = nil
 			}

@@ -11,24 +11,19 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"unicode"
 )
 
 // signer is how a Sigstore bundle was signed, read from the bundle itself.
 //
 // A bundle says which of the two kinds it is. Keyless signing puts a Fulcio
-// certificate in it, and the certificate names the workflow that asked for it and the
-// issuer that vouched for that workflow -- which is what a signature has to be held
-// to for checking it to mean anything. Signing with a key puts a hint for the key
-// instead and no certificate at all, and then there is no identity to hold anything
-// to: what verifies it is the key, which the release doesn't have to carry.
-type signer struct {
-	// Identity is what the certificate names as its subject, and is empty when the
-	// bundle carries a key rather than a certificate.
-	Identity string
-	// Issuer is who vouched for the identity, empty when the certificate doesn't say.
-	Issuer string
-}
+// certificate in it, and the certificate names the workflow that asked for it, the
+// repository whose run that was, and the issuer that vouched for it -- which is what a
+// signature has to be held to for checking it to mean anything. Signing with a key puts
+// a hint for the key instead and no certificate at all, and then the identity is empty:
+// there is nothing to hold it to but the key, which the release doesn't have to carry.
+type signer = Signer
 
 // bundleLimit is how much of a bundle is read. One holds a signature, a certificate
 // and a transparency log entry, and comes to a few kilobytes; a release asset far
@@ -37,7 +32,7 @@ const bundleLimit = 1 << 20
 
 // readSigner downloads a Sigstore bundle and reads how it was signed.
 func readSigner(ctx context.Context, httpClient *http.Client, url string) (*signer, error) {
-	b, err := readSmallAsset(ctx, httpClient, url)
+	b, err := readSigningMaterial(ctx, httpClient, url)
 	if err != nil {
 		return nil, err
 	}
@@ -50,7 +45,7 @@ func readSigner(ctx context.Context, httpClient *http.Client, url string) (*sign
 // same thing in another file: the certificate is the one Fulcio issued to whatever asked for
 // it, and reading it is what tells the entry who to hold the signature to.
 func readCertificateSigner(ctx context.Context, httpClient *http.Client, url string) (*signer, error) {
-	b, err := readSmallAsset(ctx, httpClient, url)
+	b, err := readSigningMaterial(ctx, httpClient, url)
 	if err != nil {
 		return nil, err
 	}
@@ -70,11 +65,41 @@ func readSmallAsset(ctx context.Context, httpClient *http.Client, url string) ([
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("%w: %s", errBundleStatus, resp.Status)
+		return nil, &DownloadError{StatusCode: resp.StatusCode, Status: resp.Status}
 	}
 	b, err := io.ReadAll(io.LimitReader(resp.Body, bundleLimit))
 	if err != nil {
 		return nil, fmt.Errorf("read the signing material: %w", err)
+	}
+	return b, nil
+}
+
+// readSigningMaterial downloads what names who signed, refusing one larger than a bundle
+// can be.
+//
+// Reading only the first part of it would be reading something other than what cosign and
+// aqua read later: a bundle padded past the limit doesn't parse here and does there, and the
+// signer it names would go unchecked. So it is read one byte further, and a file that has
+// that byte isn't read at all.
+func readSigningMaterial(ctx context.Context, httpClient *http.Client, url string) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, fmt.Errorf("create a request for the signing material: %w", err)
+	}
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return nil, &DownloadError{Err: err}
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, &DownloadError{StatusCode: resp.StatusCode, Status: resp.Status}
+	}
+	b, err := io.ReadAll(io.LimitReader(resp.Body, bundleLimit+1))
+	if err != nil {
+		return nil, &DownloadError{Err: err}
+	}
+	if len(b) > bundleLimit {
+		return nil, fmt.Errorf("%w: it is larger than %d bytes", errSigningMaterialSize, bundleLimit)
 	}
 	return b, nil
 }
@@ -185,13 +210,48 @@ func signerOf(der []byte) (*signer, error) {
 		return nil, fmt.Errorf("read the certificate: %w", err)
 	}
 	issuer := certificateIssuer(cert)
+	repository := certificateRepository(cert)
 	if len(cert.URIs) > 0 {
-		return &signer{Identity: cert.URIs[0].String(), Issuer: issuer}, nil
+		return &signer{Identity: cert.URIs[0].String(), Issuer: issuer, Repository: repository}, nil
 	}
 	if len(cert.EmailAddresses) > 0 {
-		return &signer{Identity: cert.EmailAddresses[0], Issuer: issuer}, nil
+		return &signer{Identity: cert.EmailAddresses[0], Issuer: issuer, Repository: repository}, nil
 	}
 	return nil, errCertificateNoIdentity
+}
+
+// The extensions a Fulcio certificate records the repository of a GitHub Actions run in.
+// The first holds owner/name as it is and is the one cosign's
+// --certificate-github-workflow-repository is checked against; the second holds the
+// repository's URL as a DER string and replaced it. Fulcio still writes both.
+var (
+	oidRepositoryV1 = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 57264, 1, 5}  //nolint:gochecknoglobals
+	oidRepositoryV2 = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 57264, 1, 12} //nolint:gochecknoglobals
+)
+
+// certificateRepository is the repository whose run asked for the certificate, as
+// owner/name, or empty when the certificate doesn't say.
+func certificateRepository(cert *x509.Certificate) string {
+	for _, ext := range cert.Extensions {
+		if ext.Id.Equal(oidRepositoryV1) {
+			return extensionString(ext.Value)
+		}
+	}
+	for _, ext := range cert.Extensions {
+		if ext.Id.Equal(oidRepositoryV2) {
+			return strings.TrimPrefix(extensionString(ext.Value), githubPrefix)
+		}
+	}
+	return ""
+}
+
+// extensionString reads an extension's value written either as a DER string or as it is.
+func extensionString(b []byte) string {
+	var s string
+	if _, err := asn1.Unmarshal(b, &s); err == nil {
+		return s
+	}
+	return strings.TrimSpace(string(b))
 }
 
 // The extensions a Fulcio certificate records the issuer in. The newer one holds a

@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 
 	aquaregistry "github.com/aquaproj/aqua/v2/pkg/config/registry"
@@ -26,40 +27,109 @@ const (
 	// release a certificate was obtained for.
 	flagWorkflowRepository = "--certificate-github-workflow-repository"
 	flagWorkflowRef        = "--certificate-github-workflow-ref"
+	// flagKey names the public key a signature is verified with, which names no signer.
+	flagKey = "--key"
 )
 
 // pin records who signed the asset, replacing a guessed pattern with the name read
-// off the signature. It returns the identity the entry ends up asking for.
+// off the signature.
 //
-// A definition that already names the signer is left alone. That is the pinned value
-// a maintainer reviewed, and a release signed by anyone else has to fail against it
-// rather than quietly redefine what the package is signed by.
-func (v *Verifier) pin(ctx context.Context, logger *slog.Logger, version string, asset *generate.Asset) *Identity {
-	if !asset.Cosign.GetEnabled() {
+// What is read is held first to who signs the package (see generate.Expectation): what the
+// entry asks for, and a GitHub Actions run of the package's repository where it doesn't say
+// otherwise. The signature beside the asset is the release's, and whoever can change the
+// release can sign it as themselves; replacing the pattern with their name unchecked would
+// have cosign accept them. A signer that doesn't match stops the asset.
+//
+// A definition that already names the signer keeps the name. That is the pinned value a
+// maintainer reviewed. Where the run that signed belonged is held to all the same, and
+// cosign is told to check it, since the name of a reusable workflow is shared by everyone
+// who calls it.
+//
+// A signer that can't be read leaves the entry as it is, but a keyless signature expected
+// from GitHub Actions is still held to the repository: cosign is told to check it.
+func (v *Verifier) pin(ctx context.Context, logger *slog.Logger, pkgName, version string, asset *generate.Asset) error {
+	if !asset.Cosign.GetEnabled() || signedWithKey(asset.Cosign) {
 		return nil
 	}
+	owner, name := packageRepo(pkgName, asset)
+	expected := generate.ExpectationOfCosign(asset.Cosign, owner, name, version)
 	observed, err := v.observe(ctx, version, asset)
 	if err != nil {
-		// The signature is still verified; only the chance to replace a guess with
-		// a name is lost. What it was guessed to be may well be right.
-		logger.Debug("couldn't read who signed the asset",
+		logger.Debug("couldn't read who signed the asset, so cosign holds it to who signs the package",
 			"os", asset.OS, "arch", asset.Arch, "error", err.Error())
+		if expected.FromGitHub() && !holdsRepository(asset.Cosign) {
+			asset.Cosign.Opts = append(asset.Cosign.Opts, flagWorkflowRepository, expected.ExpectedRepository())
+		}
 		return nil
 	}
+	signer := &generate.Signer{Identity: observed.SAN, Issuer: observed.Issuer, Repository: observed.Repository}
+	if err := expected.Check(fmt.Sprintf("the signature of the asset for %s/%s", asset.OS, asset.Arch), signer); err != nil {
+		return err //nolint:wrapcheck // it says what was signed and by whom
+	}
 
-	if pinned := identityOpt(asset.Cosign.Opts, flagIdentity); pinned != "" {
-		if rendered := strings.ReplaceAll(pinned, "{{.Version}}", version); rendered != observed.SAN {
-			logger.Warn("this version was signed by someone else than the definition names",
-				"os", asset.OS, "arch", asset.Arch,
-				"definition", pinned, "signed_by", observed.SAN)
+	if expected.Identity != "" {
+		// The definition's name stays. The repository the run belonged to is the one the
+		// certificate records, which the check above held to the package's.
+		if observed.Repository != "" {
+			asset.Cosign.CertificateGitHubWorkflowRepository = ""
+			asset.Cosign.Opts = append(withoutFlags(asset.Cosign.Opts, flagWorkflowRepository),
+				flagWorkflowRepository, observed.Repository)
 		}
 		return nil
 	}
 
 	logger.Debug("read who signed the asset",
 		"os", asset.OS, "arch", asset.Arch, "identity", observed.SAN, "issuer", observed.Issuer)
+	// The fields say what the flags do once a generated file is written, and are replaced
+	// along with them.
+	asset.Cosign.CertificateIdentityRegexp = ""
+	asset.Cosign.CertificateOIDCIssuer = ""
+	asset.Cosign.CertificateGitHubWorkflowRepository = ""
+	asset.Cosign.CertificateGitHubWorkflowRef = ""
 	asset.Cosign.Opts = replaceIdentity(asset.Cosign.Opts, observed)
-	return observed
+	return nil
+}
+
+// signedWithKey says the entry verifies its signature with a key, which names no signer to
+// read or to hold to.
+func signedWithKey(c *aquaregistry.Cosign) bool {
+	return c.Key != nil || slices.ContainsFunc(c.Opts, func(opt string) bool {
+		return opt == flagKey || strings.HasPrefix(opt, flagKey+"=")
+	})
+}
+
+// packageRepo is the repository whose runs sign the package: the one the entry downloads
+// from, or else the package's name.
+func packageRepo(pkgName string, asset *generate.Asset) (string, string) {
+	if asset.RepoOwner != "" && asset.RepoName != "" {
+		return asset.RepoOwner, asset.RepoName
+	}
+	owner, name, _ := strings.Cut(pkgName, "/")
+	name, _, _ = strings.Cut(name, "/")
+	return owner, name
+}
+
+// holdsRepository says the entry already tells cosign which repository the run belonged to.
+func holdsRepository(c *aquaregistry.Cosign) bool {
+	return c.CertificateGitHubWorkflowRepository != "" || slices.ContainsFunc(c.Opts, func(opt string) bool {
+		return opt == flagWorkflowRepository || strings.HasPrefix(opt, flagWorkflowRepository+"=")
+	})
+}
+
+// withoutFlags drops the given flags and their values, written either way cosign takes them.
+func withoutFlags(opts []string, flags ...string) []string {
+	out := make([]string, 0, len(opts))
+	for i := 0; i < len(opts); i++ {
+		flag, _, _ := strings.Cut(opts[i], "=")
+		if !slices.Contains(flags, flag) {
+			out = append(out, opts[i])
+			continue
+		}
+		if !strings.Contains(opts[i], "=") {
+			i++
+		}
+	}
+	return out
 }
 
 // TemplateVersion puts the version back where a value holds it.
@@ -93,11 +163,14 @@ func identityOpt(opts []string, flag string) string {
 func replaceIdentity(opts []string, id *Identity) []string {
 	out := make([]string, 0, len(opts)+2) //nolint:mnd // the identity is a flag and its value
 	for i := 0; i < len(opts); i++ {
-		if replaced(opts[i]) && i+1 < len(opts) {
-			i++
+		flag, _, inline := strings.Cut(opts[i], "=")
+		if !replaced(flag) {
+			out = append(out, opts[i])
 			continue
 		}
-		out = append(out, opts[i])
+		if !inline {
+			i++
+		}
 	}
 	return append(out, id.Opts()...)
 }
@@ -106,7 +179,7 @@ func replaceIdentity(opts []string, id *Identity) []string {
 // that what a guess put there is dropped rather than kept beside it.
 func replaced(opt string) bool {
 	switch opt {
-	case flagIdentityRegexp, flagIssuer, flagWorkflowRepository, flagWorkflowRef:
+	case flagIdentity, flagIdentityRegexp, flagIssuer, flagWorkflowRepository, flagWorkflowRef:
 		return true
 	default:
 		return false

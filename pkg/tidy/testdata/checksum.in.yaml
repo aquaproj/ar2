@@ -10,8 +10,8 @@ checksum:
   algorithm: sha256
   cosign:
     opts:
-      - --certificate-identity-regexp
-      - https://github.com/anchore/grype/.github/workflows/release.yaml@refs/tags/v.+
+      - --certificate
+      - https://github.com/anchore/grype/releases/download/{{.Version}}/grype_{{trimV .Version}}_checksums.txt.pem
 version_overrides:
   - version_constraint: semver(">= 0.65.0")
     # Kept: the signature of the asset itself is what an entry can carry.

@@ -2,6 +2,8 @@ package generate
 
 import (
 	"errors"
+	"fmt"
+	"net/http"
 	"time"
 )
 
@@ -15,8 +17,9 @@ var (
 	// errNoAsset is returned when a release holds no asset for any environment.
 	errNoAsset       = errors.New("the release has no asset for any environment")
 	errPkgNameFormat = errors.New("the package name must be <repo_owner>/<repo_name>")
-	// errBundleStatus is returned when the bundle beside an asset can't be downloaded.
-	errBundleStatus = errors.New("the signature bundle didn't download")
+	// errSigningMaterialSize is returned for what names who signed when it is larger than
+	// one can be.
+	errSigningMaterialSize = fmt.Errorf("%w: the file is too large", ErrUnreadableSigner)
 	// errBundleMaterial is returned for a bundle that holds neither a certificate nor a
 	// public key, which is neither of the ways cosign verifies one.
 	errBundleMaterial = errors.New("the signature bundle says neither a certificate nor a key verifies it")
@@ -63,4 +66,36 @@ func (e *UnsettledReleaseError) Error() string {
 // the same definition picks nothing again.
 func NoAsset(err error) bool {
 	return errors.Is(err, errNoAsset)
+}
+
+// DownloadError is a file beside an asset -- a bundle, a certificate -- that didn't download:
+// the server answered with something other than the file, or didn't answer.
+//
+// It is about the moment rather than the release, so a version stopped by it is tried again
+// on the next run, and one that keeps being stopped by it is reported as such.
+type DownloadError struct {
+	// StatusCode and Status are what the server answered, zero when it didn't.
+	StatusCode int
+	Status     string
+	// Err is why the request failed, when it did.
+	Err error
+}
+
+func (e *DownloadError) Error() string {
+	if e.Err != nil {
+		return "the signing material didn't download: " + e.Err.Error()
+	}
+	return "the signing material didn't download: " + e.Status
+}
+
+func (e *DownloadError) Unwrap() error {
+	return e.Err
+}
+
+// Transient says the download may work on another try: the server failed or limited the
+// rate, or nothing answered. A file the release lists and the server says isn't there is
+// one the release is changing under the run, which is a moment too.
+func (e *DownloadError) Transient() bool {
+	return e.Err != nil || e.StatusCode == http.StatusTooManyRequests ||
+		e.StatusCode == http.StatusNotFound || e.StatusCode >= http.StatusInternalServerError
 }

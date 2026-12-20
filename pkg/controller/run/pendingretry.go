@@ -865,6 +865,12 @@ func (c *Controller) tryEnvironments(ctx context.Context, logger *slog.Logger, i
 		Settle:  settle,
 	})
 	if err != nil {
+		if verify.Tampered(err) {
+			// The release is signed by someone other than who signs the package, or what
+			// names who signed can't be read. It is the release that is in doubt, so every
+			// environment waited for is, as when its asset failed a check.
+			return everyTampered(envs, err), nil
+		}
 		return nil, fmt.Errorf("generate registry.json: %w", err)
 	}
 	generate.OwnSigning(generated.Registry)
@@ -887,6 +893,15 @@ func (c *Controller) tryEnvironments(ctx context.Context, logger *slog.Logger, i
 		out[key] = t
 	}
 	return out, nil
+}
+
+// everyTampered is each environment waited for having failed the check err says.
+func everyTampered(envs []*aquag2.PendingEnvironment, err error) map[string]*tried {
+	out := make(map[string]*tried, len(envs))
+	for _, env := range envs {
+		out[pendingKey(env)] = &tried{tampered: err.Error(), githubRelease: true}
+	}
+	return out
 }
 
 // tryAsset completes and checks one entry of the environment, and says why it has to be

@@ -245,12 +245,14 @@ func body(removed *tidy.Removed) string {
 			"it is the only thing that makes such an asset belong to a platform, and it stays.\n")
 	}
 	if removed.Checksums > 0 {
-		fmt.Fprintf(&b, "\n%s said where the checksum file is, who signed it, or what an override of "+
-			"one environment does with it. Generating a version finds a release's checksum file in its "+
-			"asset list and checks its signature, so of all that it reads only whether to check the "+
-			"signature and how far to trust it -- `checksum.cosign.enabled: false`, and "+
-			"`--insecure-ignore-sct` or `--insecure-ignore-tlog` in `checksum.cosign.opts` -- and only at "+
-			"the top of the definition and in its version_overrides. The rest was said to nobody.\n",
+		fmt.Fprintf(&b, "\n%s said where the checksum file is, where its signature is, or what an "+
+			"override of one environment does with it. Generating a version finds a release's checksum "+
+			"file in its asset list and checks its signature, so of all that it reads only whether to "+
+			"check the signature, how far to trust it and who signs it -- `checksum.cosign.enabled: "+
+			"false`, and `--insecure-ignore-sct`, `--insecure-ignore-tlog`, `--certificate-identity`, "+
+			"`--certificate-identity-regexp`, `--certificate-oidc-issuer` or "+
+			"`--certificate-github-workflow-repository` in `checksum.cosign.opts` -- and only at the top "+
+			"of the definition and in its version_overrides. The rest was said to nobody.\n",
 			blocks(removed.Checksums))
 	}
 	if removed.SigningKept > 0 {
