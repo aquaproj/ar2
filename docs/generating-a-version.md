@@ -129,8 +129,9 @@ signs the package before the version is generated:
 - A signer that doesn't match isn't dropped as a guess that was wrong. The version isn't
   generated and is reported as tampered with; an environment that was waited for is
   reported the same way. A signature made with a key is left as it was.
-- A signer that can't be read off the release isn't assumed. A certificate or bundle that
-  didn't download stops the version, which is tried again on the next run. For a cosign
+- A signer that can't be read off the release isn't assumed. The certificate or bundle of a
+  cosign signature, or a packslip bundle, that didn't download stops the version, which is
+  tried again on the next run. For a cosign
   signature whose certificate or bundle downloaded and can't be read, cosign is given who
   signs the package (the repository too, for a GitHub Actions run) and checks the signature
   against it, and a failure is treated as tampering. A packslip bundle that downloaded and
