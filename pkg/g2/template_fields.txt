@@ -46,6 +46,7 @@ checksum.cosign.signature.repo_owner
 checksum.cosign.signature.type
 checksum.cosign.signature.url
 checksum.enabled
+checksum.expr
 checksum.file_format
 checksum.github_artifact_attestations.cert_oidc_issuer
 checksum.github_artifact_attestations.deny_self_hosted_runners
@@ -164,6 +165,7 @@ overrides[].checksum.cosign.signature.repo_owner
 overrides[].checksum.cosign.signature.type
 overrides[].checksum.cosign.signature.url
 overrides[].checksum.enabled
+overrides[].checksum.expr
 overrides[].checksum.file_format
 overrides[].checksum.github_artifact_attestations.cert_oidc_issuer
 overrides[].checksum.github_artifact_attestations.deny_self_hosted_runners
@@ -345,6 +347,7 @@ version_overrides[].checksum.cosign.signature.repo_owner
 version_overrides[].checksum.cosign.signature.type
 version_overrides[].checksum.cosign.signature.url
 version_overrides[].checksum.enabled
+version_overrides[].checksum.expr
 version_overrides[].checksum.file_format
 version_overrides[].checksum.github_artifact_attestations.cert_oidc_issuer
 version_overrides[].checksum.github_artifact_attestations.deny_self_hosted_runners
@@ -461,6 +464,7 @@ version_overrides[].overrides[].checksum.cosign.signature.repo_owner
 version_overrides[].overrides[].checksum.cosign.signature.type
 version_overrides[].overrides[].checksum.cosign.signature.url
 version_overrides[].overrides[].checksum.enabled
+version_overrides[].overrides[].checksum.expr
 version_overrides[].overrides[].checksum.file_format
 version_overrides[].overrides[].checksum.github_artifact_attestations.cert_oidc_issuer
 version_overrides[].overrides[].checksum.github_artifact_attestations.deny_self_hosted_runners

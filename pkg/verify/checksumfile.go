@@ -2,6 +2,7 @@ package verify
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -129,7 +130,8 @@ func (v *Verifier) digestOf(version string, asset *generate.Asset, algo string) 
 //
 // The file isn't required to be signed: what this establishes is that the definition says
 // where the checksums are and how they are written, which aqua relies on once the file is
-// signed. An asset the file doesn't list is an error, since the definition says it does.
+// signed. An asset the file doesn't list is an error, since the definition says it does,
+// except in a JSON checksum file (file_format: json), which may list only some versions.
 func (v *Verifier) CheckListedChecksum(ctx context.Context, logger *slog.Logger, version string, asset *generate.Asset, checksumURL, assetName string, cfg *aquaregistry.Checksum) error {
 	dir, err := os.MkdirTemp("", "ar2-checksums")
 	if err != nil {
@@ -145,8 +147,15 @@ func (v *Verifier) CheckListedChecksum(ctx context.Context, logger *slog.Logger,
 	if err != nil {
 		return fmt.Errorf("read the checksum file: %w", err)
 	}
-	want, err := checksum.GetChecksum(logger, assetName, string(content), cfg)
+	want, err := checksum.GetChecksumOfVersion(logger, assetName, string(content), cfg, version)
 	if err != nil {
+		if errors.Is(err, checksum.ErrNoChecksumInJSON) {
+			// A JSON checksum file may list only some versions, typically the latest,
+			// and aqua calculates the checksum of an asset it doesn't list.
+			logger.Info("the JSON checksum file doesn't list the asset for the version, so it goes unchecked",
+				"asset", assetName)
+			return nil
+		}
 		return fmt.Errorf("find the asset in the checksum file: %w", err)
 	}
 	algo := algorithmOf(want)
