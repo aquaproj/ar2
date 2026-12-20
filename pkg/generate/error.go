@@ -3,7 +3,6 @@ package generate
 import (
 	"errors"
 	"fmt"
-	"net/http"
 	"time"
 )
 
@@ -92,10 +91,10 @@ func (e *DownloadError) Unwrap() error {
 	return e.Err
 }
 
-// Transient says the download may work on another try: the server failed or limited the
-// rate, or nothing answered. A file the release lists and the server says isn't there is
-// one the release is changing under the run, which is a moment too.
+// Transient says the download may work on another try, which it always may: the file is one
+// the release lists, so a server that didn't hand it over -- whatever it answered -- is the
+// moment's, and a version stopped by it is tried again until it is reported as one that
+// keeps failing.
 func (e *DownloadError) Transient() bool {
-	return e.Err != nil || e.StatusCode == http.StatusTooManyRequests ||
-		e.StatusCode == http.StatusNotFound || e.StatusCode >= http.StatusInternalServerError
+	return true
 }

@@ -417,3 +417,25 @@ func TestConfig_checksumSigningStays(t *testing.T) {
 		})
 	}
 }
+
+// The flags saying who signs the checksum file stay with their values, written either way.
+func TestChecksumSigningOpts(t *testing.T) {
+	t.Parallel()
+	got := migrate.ChecksumSigningOpts(&aquaregistry.Checksum{Cosign: &aquaregistry.Cosign{Opts: []string{
+		"--certificate", "https://example.com/c.pem",
+		"--certificate-identity", "keyless@projectsigstore.iam.gserviceaccount.com",
+		"--certificate-oidc-issuer=https://accounts.google.com",
+		"--certificate-github-workflow-repository", "cri-o/packaging",
+		"--insecure-ignore-sct",
+		"--certificate-identity-regexp",
+	}}})
+	want := []string{
+		"--certificate-identity", "keyless@projectsigstore.iam.gserviceaccount.com",
+		"--certificate-oidc-issuer=https://accounts.google.com",
+		"--certificate-github-workflow-repository", "cri-o/packaging",
+		"--insecure-ignore-sct",
+	}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("(-want +got):\n%s", diff)
+	}
+}

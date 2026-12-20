@@ -233,6 +233,12 @@ func (g *Generator) heldToTheSigner(ctx context.Context, logger *slog.Logger, ow
 		return &held{cosign: cosign}, nil
 	}
 	signer, err := read(ctx, g.httpClient, url)
+	if _, ok := errors.AsType[*DownloadError](err); ok {
+		// Not read yet, which says nothing about who signed: the version waits for the
+		// next run rather than being verified against a signer that may not be the kind
+		// the release uses, such as a key.
+		return nil, fmt.Errorf("read who signed %s: %w", what, err)
+	}
 	if err != nil {
 		logger.Warn("failed to read what says who signed, so the signature is verified against who signs the package",
 			"material", url, "error", err.Error())
@@ -263,11 +269,14 @@ type held struct {
 func withoutSigner(opts []string) []string {
 	out := make([]string, 0, len(opts))
 	for i := 0; i < len(opts); i++ {
-		if signerFlag(opts[i]) {
-			i++
+		flag, _, inline := strings.Cut(opts[i], "=")
+		if !signerFlag(flag) {
+			out = append(out, opts[i])
 			continue
 		}
-		out = append(out, opts[i])
+		if !inline {
+			i++
+		}
 	}
 	return out
 }

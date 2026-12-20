@@ -1,6 +1,8 @@
 package migrate
 
 import (
+	"strings"
+
 	aquaregistry "github.com/aquaproj/aqua/v2/pkg/config/registry"
 )
 
@@ -37,9 +39,13 @@ var checksumSignerFlags = map[string]struct{}{ //nolint:gochecknoglobals
 // IsChecksumSigningFlag reports whether a checksum.cosign option is one a definition is read
 // for: see checksumSigningFlags and checksumSignerFlags. A signer flag is read with the value
 // after it.
+//
+// A flag may be written with its value after an equals sign, which is read as it is.
 func IsChecksumSigningFlag(opt string) bool {
-	_, ok := checksumSigningFlags[opt]
-	return ok || IsChecksumSignerFlag(opt)
+	flag, _, _ := strings.Cut(opt, "=")
+	_, signing := checksumSigningFlags[flag]
+	_, signer := checksumSignerFlags[flag]
+	return signing || signer
 }
 
 // IsChecksumSignerFlag reports whether a checksum.cosign option says who signs the checksum

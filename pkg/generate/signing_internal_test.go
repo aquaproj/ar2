@@ -345,7 +345,7 @@ func TestInferSigning_signedWithAKey(t *testing.T) {
 // workflow and not where it ran, and a failure under it isn't a guess that was wrong.
 func TestInferSigning_bundleUnreadable(t *testing.T) {
 	t.Parallel()
-	g := serving(t, nil)
+	g := serving(t, map[string][]byte{bundlePath: []byte("not a bundle")})
 	reg := registryOf(&aquag2.Asset{OS: "darwin", Arch: "amd64", Asset: "cosign-darwin-amd64"})
 	unread, err := g.inferSigning(context.Background(), discardLogger(), input(), nil, reg,
 		names("cosign-darwin-amd64", "cosign-darwin-amd64.sigstore.json"))
@@ -366,6 +366,19 @@ func TestInferSigning_bundleUnreadable(t *testing.T) {
 	}
 	if diff := cmp.Diff(want, got.Opts); diff != "" {
 		t.Error(diff)
+	}
+}
+
+// A bundle that didn't download says nothing about who signed, and the version waits for the
+// next run rather than being verified against a signer of a kind the release may not use.
+func TestInferSigning_bundleNotDownloaded(t *testing.T) {
+	t.Parallel()
+	g := serving(t, nil)
+	reg := registryOf(&aquag2.Asset{OS: "darwin", Arch: "amd64", Asset: "cosign-darwin-amd64"})
+	_, err := g.inferSigning(context.Background(), discardLogger(), input(), nil, reg,
+		names("cosign-darwin-amd64", "cosign-darwin-amd64.sigstore.json"))
+	if _, ok := errors.AsType[*DownloadError](err); !ok {
+		t.Fatalf("a bundle that didn't download isn't said to be: %v", err)
 	}
 }
 
