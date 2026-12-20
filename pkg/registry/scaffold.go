@@ -10,7 +10,7 @@ import (
 
 	genrgst "github.com/aquaproj/aqua/v2/pkg/controller/generate-registry"
 	"github.com/google/go-github/v93/github"
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v4"
 )
 
 // ScaffoldPath returns the Contents API path of a package's scaffold.yaml at ref.
