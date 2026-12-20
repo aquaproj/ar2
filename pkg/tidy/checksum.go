@@ -219,9 +219,8 @@ func keepSigningFlags(seq *ast.SequenceNode) {
 	var kept []*ast.SequenceEntryNode
 	valueOf := false
 	for i, value := range seq.Values {
-		// A signer flag is followed by its value, which goes or stays with it.
-		keep := valueOf || migrate.IsChecksumSigningFlag(scalar(value))
-		valueOf = !valueOf && migrate.IsChecksumSignerFlag(scalar(value))
+		var keep bool
+		keep, valueOf = keptOpt(seq.Values, i, valueOf)
 		if !keep {
 			if i == 0 {
 				seq.Comment = nil
@@ -243,6 +242,22 @@ func keepSigningFlags(seq *ast.SequenceNode) {
 	if entries {
 		seq.Entries = kept
 	}
+}
+
+// keptOpt says whether the option at i stays, and whether the one after it is its value.
+//
+// A signer flag is followed by its value, which goes or stays with it. One with no value
+// after it says nothing, and goes, as the generator reads it.
+func keptOpt(values []ast.Node, i int, valueOf bool) (bool, bool) {
+	if valueOf {
+		return true, false
+	}
+	opt := scalar(values[i])
+	if migrate.IsChecksumSignerFlag(opt) {
+		hasValue := i+1 < len(values)
+		return hasValue, hasValue
+	}
+	return migrate.IsChecksumSigningFlag(opt), false
 }
 
 // replaceWithCheck makes the checksum settings say that the signature is checked, and

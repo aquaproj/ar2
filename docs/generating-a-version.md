@@ -129,10 +129,12 @@ signs the package before the version is generated:
 - A signer that doesn't match isn't dropped as a guess that was wrong. The version isn't
   generated and is reported as tampered with; an environment that was waited for is
   reported the same way. A signature made with a key is left as it was.
-- A signer that can't be read off the release isn't assumed. cosign is given who signs the
-  package (the repository too, for a GitHub Actions run) and checks the signature against
-  it, and a failure is treated as tampering. A packslip bundle that didn't download is tried
-  again on the next run; one that downloaded and can't be read is treated as tampering.
+- A signer that can't be read off the release isn't assumed. A certificate or bundle that
+  didn't download stops the version, which is tried again on the next run. For a cosign
+  signature whose certificate or bundle downloaded and can't be read, cosign is given who
+  signs the package (the repository too, for a GitHub Actions run) and checks the signature
+  against it, and a failure is treated as tampering. A packslip bundle that downloaded and
+  can't be read is treated as tampering.
 - The signer is read off the release again just before cosign verifies, also in
   `ar2 test`, and held to the same thing: a definition's exact identity stays, and cosign
   is told to check the repository the run belonged to.

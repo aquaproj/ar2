@@ -104,3 +104,23 @@ func TestExpectation_Check_case(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// The packslip settings an entry starts from may be the definition's, shared with every
+// version of the run. What one version's bundle says stays with that version.
+func TestInferPackslip_sharedSettings(t *testing.T) {
+	t.Parallel()
+	const bundle = "/jdx/hk/releases/download/v2.5.0/" + aquaregistry.BundleAssetPackslip
+	g := serving(t, map[string][]byte{bundle: keylessBundle(t, hkSigner().Identity, issuer, "jdx/hk")})
+	shared := &aquaregistry.Packslip{IdentityPrefix: "https://github.com/jdx/hk/"}
+	reg := &Registry{Assets: []*Asset{{Type: "github_release", Asset: "hk.tar.gz", Packslip: shared}}}
+	if err := g.inferPackslip(context.Background(), discardLogger(), nil, "jdx", "hk", "v2.5.0", reg,
+		names("hk.tar.gz", aquaregistry.BundleAssetPackslip)); err != nil {
+		t.Fatal(err)
+	}
+	if reg.Assets[0].Packslip.Identity != hkSigner().Identity {
+		t.Errorf("the entry isn't held to the bundle's signer: %+v", reg.Assets[0].Packslip)
+	}
+	if shared.Identity != "" || shared.IdentityPrefix != "https://github.com/jdx/hk/" {
+		t.Errorf("the definition's settings were changed: %+v", shared)
+	}
+}

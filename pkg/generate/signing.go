@@ -115,9 +115,13 @@ func (g *Generator) inferPackslip(ctx context.Context, logger *slog.Logger, base
 		if !inRelease(asset, owner, name) {
 			continue
 		}
-		if asset.Packslip == nil {
-			asset.Packslip = &aquaregistry.Packslip{}
+		// A copy: the settings may be the definition's own, shared with every version
+		// the run generates, and what this version's bundle says is this version's.
+		ps := aquaregistry.Packslip{}
+		if asset.Packslip != nil {
+			ps = *asset.Packslip
 		}
+		asset.Packslip = &ps
 		if !enabled(asset.Packslip.Enabled) {
 			continue
 		}
