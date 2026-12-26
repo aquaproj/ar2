@@ -183,8 +183,12 @@ func (v *Verifier) Check(ctx context.Context, logger *slog.Logger, pkgName, vers
 	failed := &unverified{logger: logger, pkgName: pkgName, version: version, asset: asset}
 
 	// Who signed is read off the signature before it is checked, so that a guessed
-	// pattern is replaced by a name and the entry records what actually signed.
-	v.pin(ctx, logger, version, asset)
+	// pattern is replaced by a name and the entry records what actually signed. A signer
+	// other than who signs the package stops the asset as it is: not as a signature that
+	// didn't verify, which a guess that was wrong is dropped for.
+	if err := v.pin(ctx, logger, pkgName, version, asset); err != nil {
+		return err
+	}
 
 	for _, check := range v.checks(ctx, logger, rt, pkg, art, file, version, asset, path) {
 		v.make(ctx, logger, check, failed)

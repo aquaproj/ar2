@@ -81,7 +81,7 @@ release can't be read for. A person edits it from then on.
 - If the definition doesn't say who signs the releases, the signer of the release ar2
   looked at is written into it. Every later version is verified against that signer.
 - Dropped: the checksum settings other than the ones that turn off or loosen the check of a
-  signed checksum file (see below), `replacements` that are spellings ar2 already reads,
+  signed checksum file or say who signs it (see below), `replacements` that are spellings ar2 already reads,
   `overrides` that only select an environment, and a `format` the asset name already says.
   `ar2 tidy` also takes out the asset of a libc variant whose name says the libc.
 - Only `github_release` is trimmed. A definition of another type is kept as it is, except
@@ -94,11 +94,51 @@ release can't be read for. A person edits it from then on.
 - Every entry carries the digest of the asset itself. A digest that differs from the one
   GitHub reports is treated as tampering.
 - A cosign signature or bundle beside an asset is verified, and the signer it names (the
-  workflow and the issuer) is written into the entry. A signer other than the one the
-  definition names fails verification, which is treated as tampering. Signing settings the
-  definition writes win over what is inferred. minisign is never inferred.
+  workflow, the issuer and the repository the run belonged to) is written into the entry.
+  A signer other than the one the definition names fails verification, which is treated as
+  tampering. Signing settings the definition writes win over what is inferred. minisign is
+  never inferred.
 - SLSA provenance is inferred when the definition says nothing about it: the asset's own,
   or else the one for the whole release. A packslip bundle is inferred too.
+
+### Who signs a package
+
+A signature beside an asset, a checksum file's signature, a provenance that is a Sigstore
+bundle and a packslip bundle all name their signer in the certificate the release carries.
+Anyone who can change the release can sign it as themselves, so that signer is held to who
+signs the package before the version is generated:
+
+- By default, the signer is a GitHub Actions run of the package's own repository: the
+  issuer is GitHub Actions', the certificate says the run belonged to the repository the
+  definition names (compared ignoring case), and the identity is a workflow on github.com.
+  The workflow can be anywhere, so a release signed by a reusable workflow in another
+  repository passes; the same workflow run from another repository doesn't. A certificate
+  that doesn't say which repository the run belonged to passes only when the workflow is in
+  the package's repository.
+- A definition says otherwise where that isn't who signs: a service account or a person,
+  or a repository the package was renamed or moved from.
+  - For a checksum file, in `checksum.cosign.opts`: `--certificate-identity` or
+    `--certificate-identity-regexp`, `--certificate-oidc-issuer`, and
+    `--certificate-github-workflow-repository`, each followed by its value. `{{.Version}}`
+    and `{{trimV .Version}}` in them are filled in.
+  - For a packslip bundle, `packslip.identity_prefix` and `packslip.issuer`. There is no
+    field for the repository the run belonged to, so it is always the package's.
+  - For a signature beside an asset, the asset's cosign settings, which then aren't
+    inferred.
+  - A missing issuer means GitHub Actions'.
+- A signer that doesn't match isn't dropped as a guess that was wrong. The version isn't
+  generated and is reported as tampered with; an environment that was waited for is
+  reported the same way. A signature made with a key is left as it was.
+- A signer that can't be read off the release isn't assumed. The certificate or bundle of a
+  cosign signature, or a packslip bundle, that didn't download stops the version, which is
+  tried again on the next run. For a cosign
+  signature whose certificate or bundle downloaded and can't be read, cosign is given who
+  signs the package (the repository too, for a GitHub Actions run) and checks the signature
+  against it, and a failure is treated as tampering. A packslip bundle that downloaded and
+  can't be read is treated as tampering.
+- The signer is read off the release again just before cosign verifies, also in
+  `ar2 test`, and held to the same thing: a definition's exact identity stays, and cosign
+  is told to check the repository the run belonged to.
 - GitHub artifact attestations aren't inferred. If the definition declares them and the
   release has none, the entry goes without them and the version waits for a person.
 - A checksum file signed with cosign is verified, and every entry's digest is held to it. A
@@ -109,8 +149,9 @@ release can't be read for. A person edits it from then on.
   generated. It is for a release whose signature can't be verified any more, such as one
   made with a certificate today's trusted root no longer vouches for.
 - `--insecure-ignore-sct` and `--insecure-ignore-tlog` in `checksum.cosign.opts` are passed
-  to cosign when it verifies the checksum file. Nothing else in the checksum settings is
-  read: the checksum file and who signed it are found in the release.
+  to cosign when it verifies the checksum file, and the flags saying who signs it are what
+  the signer read off it is held to (see above). Nothing else in the checksum settings is
+  read: the checksum file and its signature are found in the release.
 - Both are read only at the top of the definition and in `version_overrides`, not in an
   environment's `overrides`. A `version_override` that says anything under `checksum`
   replaces the definition's checksum settings as a whole, so the definition's don't apply

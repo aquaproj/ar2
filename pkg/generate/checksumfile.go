@@ -25,12 +25,12 @@ type ChecksumFile struct {
 
 // checksumFiles returns the signed checksum files of the release to hold the entries to, or
 // none when the definition turns their signature off: see checksumSigningOff.
-func (g *Generator) checksumFiles(ctx context.Context, logger *slog.Logger, input *Input, base *aquaregistry.PackageInfo, names map[string]struct{}) []*ChecksumFile {
+func (g *Generator) checksumFiles(ctx context.Context, logger *slog.Logger, input *Input, base *aquaregistry.PackageInfo, names map[string]struct{}) ([]*ChecksumFile, error) {
 	if checksumSigningOff(base) {
 		logger.Warn("the definition turns off the signature of the release's checksum files, so they aren't checked")
-		return nil
+		return nil, nil
 	}
-	return g.signedChecksumFiles(ctx, logger, input, names, uninferableOpts(base))
+	return g.signedChecksumFiles(ctx, logger, input, base, names, uninferableOpts(base))
 }
 
 // signedChecksumFiles returns the checksum files of the release that cosign signs.
@@ -46,12 +46,15 @@ func (g *Generator) checksumFiles(ctx context.Context, logger *slog.Logger, inpu
 // is left alone. The signer is read off the
 // signature, the way it is for an asset.
 //
+// The signer is held to who signs the package (see Expectation): the one the definition's
+// checksum.cosign.opts name, or else a GitHub Actions run of the package's repository.
+//
 // extra are the options the definition gives that the signature can't tell: see
 // uninferableOpts. They go after the ones read off the signature.
-func (g *Generator) signedChecksumFiles(ctx context.Context, logger *slog.Logger, input *Input, names map[string]struct{}, extra []string) []*ChecksumFile {
+func (g *Generator) signedChecksumFiles(ctx context.Context, logger *slog.Logger, input *Input, base *aquaregistry.PackageInfo, names map[string]struct{}, extra []string) ([]*ChecksumFile, error) {
 	owner, name, err := repo(input.PkgName)
 	if err != nil {
-		return nil
+		return nil, nil //nolint:nilerr // a name that isn't a repository's has no release to read
 	}
 	var out []*ChecksumFile
 	for _, file := range slices.Sorted(maps.Keys(names)) {
@@ -63,14 +66,32 @@ func (g *Generator) signedChecksumFiles(ctx context.Context, logger *slog.Logger
 		if cosign == nil {
 			continue
 		}
-		cosign = g.heldToTheSigner(ctx, logger, owner, name, input.Version, cosign)
-		if cosign == nil {
+		held, err := g.heldToTheSigner(ctx, logger, owner, name, input.Version, cosign,
+			checksumExpectation(base, owner, name, input.Version), "the checksum file "+file)
+		if err != nil {
+			return nil, err
+		}
+		if held.cosign == nil {
 			continue
 		}
+		cosign = held.cosign
 		cosign.Opts = withOpts(cosign.Opts, extra)
 		out = append(out, &ChecksumFile{Asset: file, Algorithm: cfg.Algorithm, Cosign: cosign})
 	}
-	return out
+	return out, nil
+}
+
+// checksumExpectation is who signs the package's checksum files: what the definition's
+// checksum.cosign.opts say, and the package's repository for what they don't.
+func checksumExpectation(base *aquaregistry.PackageInfo, owner, name, version string) *Expectation {
+	expected := packageExpectation(base, owner, name)
+	if base == nil || base.Checksum == nil || base.Checksum.Cosign == nil {
+		return expected
+	}
+	applySignerOpts(expected, migrate.ChecksumSigningOpts(base.Checksum))
+	expected.Identity = RenderVersion(expected.Identity, version)
+	expected.IdentityRegexp = RenderVersion(expected.IdentityRegexp, version)
+	return expected
 }
 
 // checksumSigningOff is checksum.cosign.enabled: false: see migrate.ChecksumSigningOff. Each
@@ -83,12 +104,18 @@ func checksumSigningOff(base *aquaregistry.PackageInfo) bool {
 }
 
 // uninferableOpts returns the options of the definition's checksum.cosign.opts that the
-// signature can't tell, in the order given: see migrate.ChecksumSigningOpts.
+// signature can't tell, in the order given: see migrate.ChecksumSigningOpts. The ones naming
+// who signs aren't among them: they are what the signer read off the signature is held to,
+// and that signer is what the options name.
 func uninferableOpts(base *aquaregistry.PackageInfo) []string {
 	if base == nil {
 		return nil
 	}
-	return migrate.ChecksumSigningOpts(base.Checksum)
+	opts := withoutSigner(migrate.ChecksumSigningOpts(base.Checksum))
+	if len(opts) == 0 {
+		return nil
+	}
+	return opts
 }
 
 // withOpts appends the options that aren't already there.

@@ -109,32 +109,64 @@ func (g *Generator) Generate(ctx context.Context, logger *slog.Logger, input *In
 	// another has the old one dropped and the new one read off the same asset list.
 	dropUnpublished(logger, reg, rel.names)
 	declared := signingKinds(reg)
-	g.inferProvenance(ctx, logger, input, base, reg, rel.names)
-	out := &Generated{Registry: reg, Left: left, FromRelease: true, SupportedEnvs: supportedEnvs(base)}
-	defer func() { out.Inferred = inferredKinds(declared, reg) }()
-	// What is inferred about signing is GitHub's: the identity it assumes is a
-	// workflow of the package's repository on github.com, which a release on an
-	// instance is not signed by. A definition naming cosign itself is left alone,
-	// which is the only way such a release says who signed it.
-	if !OnInstance(base) {
-		if err := g.inferSigning(ctx, logger, input, reg, rel.names); err != nil {
-			return nil, err
-		}
-		out.ChecksumFiles = g.checksumFiles(ctx, logger, input, base, rel.names)
+	if err := g.inferProvenance(ctx, logger, input, base, reg, rel.names); err != nil {
+		return nil, err
 	}
+	out := &Generated{Registry: reg, Left: left, FromRelease: true, SupportedEnvs: supportedEnvs(base)}
+	if err := g.inferSignatures(ctx, logger, input, base, rel, out); err != nil {
+		return nil, err
+	}
+	out.Inferred = guessed(declared, reg, out.unreadSigner)
 	return out, nil
+}
+
+// guessed is the kinds of signing that were guesses about the release.
+//
+// cosign isn't one when it was given who signs the package because who signed couldn't be
+// read: a failure then is a signature by someone else, not a guess that was wrong, and isn't
+// dropped as one.
+func guessed(declared map[string]bool, reg *Registry, unreadSigner bool) map[string]bool {
+	inferred := inferredKinds(declared, reg)
+	if unreadSigner {
+		delete(inferred, KindCosign)
+	}
+	return inferred
+}
+
+// inferSignatures reads the signatures the release carries beside its assets and its
+// checksum files into out.
+//
+// What is inferred about signing is GitHub's: the identity it assumes is a workflow of the
+// package's repository on github.com, which a release on an instance is not signed by. A
+// definition naming cosign itself is left alone, which is the only way such a release says
+// who signed it.
+func (g *Generator) inferSignatures(ctx context.Context, logger *slog.Logger, input *Input, base *aquaregistry.PackageInfo, rel *release, out *Generated) error {
+	if OnInstance(base) {
+		return nil
+	}
+	unread, err := g.inferSigning(ctx, logger, input, base, out.Registry, rel.names)
+	if err != nil {
+		return err
+	}
+	out.unreadSigner = unread
+	files, err := g.checksumFiles(ctx, logger, input, base, rel.names)
+	if err != nil {
+		return err
+	}
+	out.ChecksumFiles = files
+	return nil
 }
 
 // inferProvenance records how the provenance the release publishes is verified, reading
 // what each one is. A release on an instance isn't read: a provenance there names no
 // builder GitHub's verifiers trust.
-func (g *Generator) inferProvenance(ctx context.Context, logger *slog.Logger, input *Input, base *aquaregistry.PackageInfo, reg *Registry, names map[string]struct{}) {
+func (g *Generator) inferProvenance(ctx context.Context, logger *slog.Logger, input *Input, base *aquaregistry.PackageInfo, reg *Registry, names map[string]struct{}) error {
 	owner, name, err := repoOf(input, base)
 	if OnInstance(base) || err != nil {
-		inferSLSA(reg, base, names, slsaOnly)
-		return
+		return inferSLSA(reg, base, names, slsaOnly, nil)
 	}
-	inferSLSA(reg, base, names, g.newProvenances(ctx, logger, owner, name, input.Version).of)
+	return inferSLSA(reg, base, names, g.newProvenances(ctx, logger, owner, name, input.Version).of,
+		packageExpectation(base, owner, name))
 }
 
 // slsaOnly takes every provenance for SLSA's, which is what was assumed of them before they
@@ -156,6 +188,9 @@ type Generated struct {
 	// release rather than written in the definition: "slsa_provenance", "cosign",
 	// "packslip".
 	Inferred map[string]bool
+	// unreadSigner says an entry's cosign is verified against who signs the package because
+	// who signed couldn't be read off the release.
+	unreadSigner bool
 	// FromRelease says the assets were picked from the release's asset list, and
 	// SupportedEnvs is what the definition, resolved for the version, says it supports.
 	// An environment the file leaves out without a Left is then one the release has no

@@ -37,8 +37,9 @@ func TestReadProvenance(t *testing.T) {
 			name: "a bundle signed with an identity",
 			file: attestation,
 			want: provenanceInfo{kind: provenanceBundle, signer: &signer{
-				Identity: "https://github.com/awslabs/aidlc-workflows/.github/workflows/release.yml@refs/tags/v2.11.0",
-				Issuer:   githubOIDCIssuer,
+				Identity:   "https://github.com/awslabs/aidlc-workflows/.github/workflows/release.yml@refs/tags/v2.11.0",
+				Issuer:     githubOIDCIssuer,
+				Repository: "awslabs/aidlc-workflows",
 			}},
 		},
 		{
@@ -70,9 +71,9 @@ func TestInferSLSA_kinds(t *testing.T) {
 		{OS: "darwin", Arch: "amd64", Type: "github_release", Asset: "aidlc-darwin-x64"},
 	}}
 	identity := "https://github.com/awslabs/aidlc-workflows/.github/workflows/release.yml@refs/tags/v2.11.0"
-	inferSLSA(reg, nil, names("aidlc-darwin-x64", "aidlc-release.intoto.jsonl"), func(string) provenanceInfo {
+	_ = inferSLSA(reg, nil, names("aidlc-darwin-x64", "aidlc-release.intoto.jsonl"), func(string) provenanceInfo {
 		return provenanceInfo{kind: provenanceBundle, signer: &signer{Identity: identity, Issuer: githubOIDCIssuer}}
-	})
+	}, nil)
 	bundle := "aidlc-release.intoto.jsonl"
 	want := &aquaregistry.Cosign{
 		Bundle: &aquaregistry.DownloadedFile{Type: "github_release", Asset: &bundle},
@@ -86,7 +87,7 @@ func TestInferSLSA_kinds(t *testing.T) {
 	}
 
 	reg = &Registry{Assets: []*Asset{{OS: "darwin", Arch: "amd64", Type: "github_release", Asset: "foo"}}}
-	inferSLSA(reg, nil, names("foo", "multiple.intoto.jsonl"), func(string) provenanceInfo { return provenanceInfo{kind: provenanceNone} })
+	_ = inferSLSA(reg, nil, names("foo", "multiple.intoto.jsonl"), func(string) provenanceInfo { return provenanceInfo{kind: provenanceNone} }, nil)
 	if reg.Assets[0].SLSAProvenance != nil || reg.Assets[0].Cosign != nil {
 		t.Error("a provenance nothing verifies was given a way to verify it")
 	}

@@ -188,9 +188,9 @@ func (c *Controller) asset(ctx context.Context, logger *slog.Logger, pkgName, ve
 
 	result, err := c.verifier.Verify(ctx, logger, pkgName, version, asset)
 	if err != nil {
-		// A signature that didn't hold says what it was; anything else got as far as
-		// the archive or not at all.
-		if errors.Is(err, sign.ErrUnverified) {
+		// A signature that didn't hold, or was made by someone other than who signs the
+		// package, says what it was; anything else got as far as the archive or not at all.
+		if errors.Is(err, sign.ErrUnverified) || errors.Is(err, generate.ErrForeignSigner) {
 			return err //nolint:wrapcheck // it already says which signature and why
 		}
 		return fmt.Errorf("extract the asset: %w", err)

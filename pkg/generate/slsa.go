@@ -26,9 +26,12 @@ const provenanceSuffix = ".intoto.jsonl"
 //
 // A definition saying anything about SLSA provenance wins, including one saying it is
 // disabled, and so does one saying anything about cosign.
-func inferSLSA(reg *Registry, base *aquaregistry.PackageInfo, names map[string]struct{}, kind func(asset string) provenanceInfo) {
+//
+// A bundle recorded as an entry's cosign is held to who signs the package (see
+// Expectation), as any signer read off a release is. expected is nil where nothing is read.
+func inferSLSA(reg *Registry, base *aquaregistry.PackageInfo, names map[string]struct{}, kind func(asset string) provenanceInfo, expected *Expectation) error {
 	if base != nil && base.SLSAProvenance != nil {
-		return
+		return nil
 	}
 	cosignDeclared := base != nil && base.Cosign != nil
 	release := releaseProvenance(names)
@@ -42,8 +45,11 @@ func inferSLSA(reg *Registry, base *aquaregistry.PackageInfo, names map[string]s
 		if name == "" {
 			continue
 		}
-		applyProvenance(asset, name, kind(name), cosignDeclared)
+		if err := applyProvenance(asset, name, kind(name), cosignDeclared, expected); err != nil {
+			return err
+		}
 	}
+	return nil
 }
 
 // provenanceFor is the provenance of an entry: its asset's own, or else the release's, or
@@ -57,7 +63,10 @@ func provenanceFor(asset *Asset, names map[string]struct{}, release string) stri
 }
 
 // applyProvenance records on the entry how its provenance is verified.
-func applyProvenance(asset *Asset, name string, p provenanceInfo, cosignDeclared bool) {
+//
+// The signer is held to the expectation only where the bundle is recorded: the kind of each
+// provenance is read once for every entry, and one the definition's cosign covers isn't used.
+func applyProvenance(asset *Asset, name string, p provenanceInfo, cosignDeclared bool, expected *Expectation) error {
 	switch p.kind {
 	case provenanceSLSA:
 		asset.SLSAProvenance = &aquaregistry.SLSAProvenance{
@@ -65,14 +74,21 @@ func applyProvenance(asset *Asset, name string, p provenanceInfo, cosignDeclared
 			Asset: &name,
 		}
 	case provenanceBundle:
-		if !cosignDeclared && asset.Cosign == nil {
-			asset.Cosign = &aquaregistry.Cosign{
-				Bundle: &aquaregistry.DownloadedFile{Type: aquaregistry.PkgInfoTypeGitHubRelease, Asset: &name},
-				Opts:   heldTo(nil, p.signer),
+		if cosignDeclared || asset.Cosign != nil {
+			return nil
+		}
+		if expected != nil {
+			if err := expected.Check("the provenance "+name, p.signer); err != nil {
+				return err
 			}
+		}
+		asset.Cosign = &aquaregistry.Cosign{
+			Bundle: &aquaregistry.DownloadedFile{Type: aquaregistry.PkgInfoTypeGitHubRelease, Asset: &name},
+			Opts:   heldTo(nil, p.signer),
 		}
 	case provenanceNone:
 	}
+	return nil
 }
 
 // releaseProvenance is the provenance of the whole release: the first one named after

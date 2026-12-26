@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"net/url"
 	"time"
+
+	"github.com/aquaproj/ar2/pkg/generate"
 )
 
 // StatusError is what a download the server refused comes back as.
@@ -49,6 +51,9 @@ func Transient(err error) bool {
 	}
 	if status, ok := errors.AsType[*StatusError](err); ok {
 		return status.Code == http.StatusTooManyRequests || status.Code >= http.StatusInternalServerError
+	}
+	if download, ok := errors.AsType[*generate.DownloadError](err); ok {
+		return download.Transient()
 	}
 	if _, ok := errors.AsType[*url.Error](err); ok {
 		return true

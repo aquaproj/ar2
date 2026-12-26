@@ -9,6 +9,8 @@ version_overrides:
         opts:
           # The certificate carries no SCT, which cosign refuses today.
           - --insecure-ignore-sct
+          - --certificate-oidc-issuer
+          - https://token.actions.githubusercontent.com
   # checksums.txt of v0.1.0 to v0.3.0 is signed with a certificate from the Sigstore of
   # 2022, which today's trusted root doesn't vouch for.
   - version_constraint: semver(">= 0.1.0")
