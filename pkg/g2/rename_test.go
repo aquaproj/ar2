@@ -11,7 +11,7 @@ import (
 
 	"github.com/aquaproj/ar2/pkg/g2"
 	"github.com/google/go-cmp/cmp"
-	gogithub "github.com/google/go-github/v93/github"
+	gogithub "github.com/google/go-github/v94/github"
 )
 
 // renameServer is the part of GitHub a rename goes through: the default branch holding the

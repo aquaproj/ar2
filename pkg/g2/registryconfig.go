@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"net/http"
 
-	gogithub "github.com/google/go-github/v93/github"
+	gogithub "github.com/google/go-github/v94/github"
 	"go.yaml.in/yaml/v4"
 )
 

@@ -7,7 +7,7 @@ import (
 	"slices"
 	"time"
 
-	gogithub "github.com/google/go-github/v93/github"
+	gogithub "github.com/google/go-github/v94/github"
 )
 
 // PendingPhrase is in the description of every pull request ar2 opens for a version that

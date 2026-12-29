@@ -13,7 +13,7 @@ import (
 	aquaregistry "github.com/aquaproj/aqua/v2/pkg/config/registry"
 	"github.com/aquaproj/ar2/pkg/state"
 	"github.com/google/go-cmp/cmp"
-	gogithub "github.com/google/go-github/v93/github"
+	gogithub "github.com/google/go-github/v94/github"
 )
 
 // listing is a repository's releases or tags as a fake GitHub serves them.

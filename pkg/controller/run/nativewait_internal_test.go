@@ -18,7 +18,7 @@ import (
 	"github.com/aquaproj/ar2/pkg/generate"
 	"github.com/aquaproj/ar2/pkg/verify"
 	"github.com/google/go-cmp/cmp"
-	gogithub "github.com/google/go-github/v93/github"
+	gogithub "github.com/google/go-github/v94/github"
 )
 
 // rosetta is the darwin/arm64 entry that runs the darwin/amd64 build through Rosetta 2.

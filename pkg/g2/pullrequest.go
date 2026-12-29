@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"strings"
 
-	gogithub "github.com/google/go-github/v93/github"
+	gogithub "github.com/google/go-github/v94/github"
 	"github.com/suzuki-shunsuke/slog-error/slogerr"
 )
 
