@@ -12,7 +12,7 @@ import (
 	"net/url"
 
 	aquaregistry "github.com/aquaproj/aqua/v2/pkg/config/registry"
-	"github.com/google/go-github/v93/github"
+	"github.com/google/go-github/v94/github"
 	"go.yaml.in/yaml/v4"
 )
 

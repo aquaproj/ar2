@@ -13,7 +13,7 @@ import (
 	"github.com/aquaproj/ar2/pkg/generate"
 	"github.com/aquaproj/ar2/pkg/state"
 	"github.com/google/go-cmp/cmp"
-	gogithub "github.com/google/go-github/v93/github"
+	gogithub "github.com/google/go-github/v94/github"
 )
 
 // closingKeeps is what the description of a pull request stopping waiting for an environment

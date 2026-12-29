@@ -10,7 +10,7 @@ import (
 
 	"github.com/aquaproj/ar2/pkg/g2"
 	"github.com/google/go-cmp/cmp"
-	gogithub "github.com/google/go-github/v93/github"
+	gogithub "github.com/google/go-github/v94/github"
 )
 
 // refsServer answers for a head branch that exists, with or without a pull request open on

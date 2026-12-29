@@ -17,7 +17,7 @@ import (
 	"github.com/aquaproj/ar2/pkg/state"
 	"github.com/aquaproj/ar2/pkg/verify"
 	"github.com/google/go-cmp/cmp"
-	gogithub "github.com/google/go-github/v93/github"
+	gogithub "github.com/google/go-github/v94/github"
 )
 
 // releaseOf serves one release whose assets are the names given.

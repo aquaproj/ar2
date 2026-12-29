@@ -14,7 +14,7 @@ import (
 	"github.com/aquaproj/ar2/pkg/issuemark"
 	"github.com/aquaproj/ar2/pkg/state"
 	"github.com/aquaproj/ar2/pkg/verify"
-	gogithub "github.com/google/go-github/v93/github"
+	gogithub "github.com/google/go-github/v94/github"
 )
 
 // fakeSearch stands in for the search of the registry's closed issues.
