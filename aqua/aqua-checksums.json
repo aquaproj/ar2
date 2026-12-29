@@ -89,40 +89,40 @@
       ]
     },
     {
-      "id": "github_release/github.com/jdx/hk/v2.18.0/hk-aarch64-apple-darwin.tar.gz",
-      "checksum": "89BEAE745E524C261604C859EEE0E90CFF079DD5642DD89D71422EEA5C5DAA01",
+      "id": "github_release/github.com/jdx/hk/v2.19.0/hk-aarch64-apple-darwin.tar.gz",
+      "checksum": "F3C3926C9AD6D2973A4FB84EAB7ACA28C6BF678731A6A578D069764BF3224682",
       "algorithm": "sha256",
       "verified": [
         "github_artifact_attestations"
       ]
     },
     {
-      "id": "github_release/github.com/jdx/hk/v2.18.0/hk-aarch64-pc-windows-msvc.zip",
-      "checksum": "1EAE73DD988D11BFF766398D5AB785C333AAC31C8759AB51BAFF6C3A521F17D9",
+      "id": "github_release/github.com/jdx/hk/v2.19.0/hk-aarch64-pc-windows-msvc.zip",
+      "checksum": "17E9C90636EFED5EC6DB6C3357BE845AFB7CFB5C15E614ABFC2E129A26A1B1FF",
       "algorithm": "sha256",
       "verified": [
         "github_artifact_attestations"
       ]
     },
     {
-      "id": "github_release/github.com/jdx/hk/v2.18.0/hk-aarch64-unknown-linux-gnu.tar.gz",
-      "checksum": "D5E23A3802B83561BEE53E7857BA770992A38B69618EE2C6E191E3255E68A521",
+      "id": "github_release/github.com/jdx/hk/v2.19.0/hk-aarch64-unknown-linux-gnu.tar.gz",
+      "checksum": "5B16A2F265E81D4E14646822481CDA86762AF649575F4686DD056D0C1DB96D9A",
       "algorithm": "sha256",
       "verified": [
         "github_artifact_attestations"
       ]
     },
     {
-      "id": "github_release/github.com/jdx/hk/v2.18.0/hk-x86_64-pc-windows-msvc.zip",
-      "checksum": "D5BEFDFB06EBF9252415E6DCAFF6060169FD83695586C77E19D5DC2427733647",
+      "id": "github_release/github.com/jdx/hk/v2.19.0/hk-x86_64-pc-windows-msvc.zip",
+      "checksum": "BBB896DEF8E4FF6762776CBE27F5BF25DE07DDC9B0EC44B6BA737D6426E0F545",
       "algorithm": "sha256",
       "verified": [
         "github_artifact_attestations"
       ]
     },
     {
-      "id": "github_release/github.com/jdx/hk/v2.18.0/hk-x86_64-unknown-linux-gnu.tar.gz",
-      "checksum": "F9E7474101C07082C5C2F527A133099429D744FE82D8CC5F61F58E5E1095E6DD",
+      "id": "github_release/github.com/jdx/hk/v2.19.0/hk-x86_64-unknown-linux-gnu.tar.gz",
+      "checksum": "3CE40379A3889C7B8459DC68D6F266619C92367C277564543511FE1AE0DC7E07",
       "algorithm": "sha256",
       "verified": [
         "github_artifact_attestations"
