@@ -2,9 +2,13 @@ package generate
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
+	"path"
 	"slices"
+	"strings"
 
 	"github.com/aquaproj/aqua/v2/pkg/checksum"
 	aquaregistry "github.com/aquaproj/aqua/v2/pkg/config/registry"
@@ -25,12 +29,12 @@ type ChecksumFile struct {
 
 // checksumFiles returns the signed checksum files of the release to hold the entries to, or
 // none when the definition turns their signature off: see checksumSigningOff.
-func (g *Generator) checksumFiles(ctx context.Context, logger *slog.Logger, input *Input, base *aquaregistry.PackageInfo, names map[string]struct{}) ([]*ChecksumFile, error) {
+func (g *Generator) checksumFiles(ctx context.Context, logger *slog.Logger, input *Input, base *aquaregistry.PackageInfo, names map[string]struct{}, assets []*Asset) ([]*ChecksumFile, error) {
 	if checksumSigningOff(base) {
 		logger.Warn("the definition turns off the signature of the release's checksum files, so they aren't checked")
 		return nil, nil
 	}
-	return g.signedChecksumFiles(ctx, logger, input, base, names, uninferableOpts(base))
+	return g.signedChecksumFiles(ctx, logger, input, base, names, assets, uninferableOpts(base))
 }
 
 // signedChecksumFiles returns the checksum files of the release that cosign signs.
@@ -47,11 +51,13 @@ func (g *Generator) checksumFiles(ctx context.Context, logger *slog.Logger, inpu
 // signature, the way it is for an asset.
 //
 // The signer is held to who signs the package (see Expectation): the one the definition's
-// checksum.cosign.opts name, or else a GitHub Actions run of the package's repository.
+// checksum.cosign.opts name, or else a GitHub Actions run of the package's repository. A
+// file someone else signed is left alone when it lists none of assets, the entries' own:
+// see listsNone.
 //
 // extra are the options the definition gives that the signature can't tell: see
 // uninferableOpts. They go after the ones read off the signature.
-func (g *Generator) signedChecksumFiles(ctx context.Context, logger *slog.Logger, input *Input, base *aquaregistry.PackageInfo, names map[string]struct{}, extra []string) ([]*ChecksumFile, error) {
+func (g *Generator) signedChecksumFiles(ctx context.Context, logger *slog.Logger, input *Input, base *aquaregistry.PackageInfo, names map[string]struct{}, assets []*Asset, extra []string) ([]*ChecksumFile, error) {
 	owner, name, err := repo(input.PkgName)
 	if err != nil {
 		return nil, nil //nolint:nilerr // a name that isn't a repository's has no release to read
@@ -68,6 +74,17 @@ func (g *Generator) signedChecksumFiles(ctx context.Context, logger *slog.Logger
 		}
 		held, err := g.heldToTheSigner(ctx, logger, owner, name, input.Version, cosign,
 			checksumExpectation(base, owner, name, input.Version), "the checksum file "+file)
+		if errors.Is(err, ErrForeignSigner) {
+			none, e := g.listsNone(ctx, owner, name, input.Version, file, cfg, assets)
+			if e != nil {
+				return nil, e
+			}
+			if none {
+				logger.Warn("someone other than who signs the package signed a checksum file that lists none of the entries' assets, so it is left alone",
+					"checksum_file", file, "reason", err.Error())
+				continue
+			}
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -79,6 +96,47 @@ func (g *Generator) signedChecksumFiles(ctx context.Context, logger *slog.Logger
 		out = append(out, &ChecksumFile{Asset: file, Algorithm: cfg.Algorithm, Cosign: cosign})
 	}
 	return out, nil
+}
+
+// listsNone says whether the checksum file lists other files of the release and none of the
+// entries' assets.
+//
+// A release can carry a second product with a checksum file of its own, signed from that
+// product's repository: yvgude/lean-ctx's has COCKPIT_SHA256SUMS beside SHA256SUMS. Such a
+// file has nothing to say about the entries, so who signed it is no reason to stop them, and
+// a definition can name only one signer. Nothing is lost by leaving it alone: whoever could
+// put it in the release could as well have taken a checksum file out of it.
+//
+// Only a file read as listing something else counts. One that can't be read, or that gives a
+// digest without saying whose, may be about the entries, and so may any file when an entry
+// has no asset name to look for.
+func (g *Generator) listsNone(ctx context.Context, owner, name, version, file string, cfg *aquaregistry.Checksum, assets []*Asset) (bool, error) {
+	if len(assets) == 0 {
+		return false, nil
+	}
+	url := fmt.Sprintf("https://github.com/%s/%s/releases/download/%s/%s", owner, name, pathEscape(version), file)
+	b, err := readSigningMaterial(ctx, g.httpClient, url)
+	if _, ok := errors.AsType[*DownloadError](err); ok {
+		return false, fmt.Errorf("read what the checksum file %s lists: %w", file, err)
+	}
+	if err != nil {
+		return false, nil //nolint:nilerr // what it lists isn't known, so the signer stops the version
+	}
+	listed, _, err := checksum.ParseChecksumFile(string(b), cfg)
+	if err != nil || len(listed) == 0 {
+		return false, nil //nolint:nilerr // as above
+	}
+	for _, asset := range assets {
+		if asset.Asset == "" {
+			return false, nil
+		}
+		for l := range listed {
+			if strings.EqualFold(path.Base(l), path.Base(asset.Asset)) {
+				return false, nil
+			}
+		}
+	}
+	return true, nil
 }
 
 // checksumExpectation is who signs the package's checksum files: what the definition's

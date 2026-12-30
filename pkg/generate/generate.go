@@ -149,7 +149,7 @@ func (g *Generator) inferSignatures(ctx context.Context, logger *slog.Logger, in
 		return err
 	}
 	out.unreadSigner = unread
-	files, err := g.checksumFiles(ctx, logger, input, base, rel.names)
+	files, err := g.checksumFiles(ctx, logger, input, base, rel.names, out.Registry.Assets)
 	if err != nil {
 		return err
 	}

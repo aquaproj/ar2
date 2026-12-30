@@ -142,7 +142,10 @@ signs the package before the version is generated:
 - GitHub artifact attestations aren't inferred. If the definition declares them and the
   release has none, the entry goes without them and the version waits for a person.
 - A checksum file signed with cosign is verified, and every entry's digest is held to it. A
-  checksum file nobody signed vouches for nothing and isn't read.
+  checksum file nobody signed vouches for nothing and isn't read. One signed by someone
+  other than who signs the package is left alone when it lists other files and none of the
+  entries' assets, such as the checksum file of another product in the same release;
+  otherwise it stops the version as above.
 - `checksum.cosign.enabled: false` in the definition or a `version_override` turns that
   check off for the versions it applies to: the checksum file isn't read, and each entry is held to the
   digest GitHub reports where it reports one, or carries the digest taken when it was
